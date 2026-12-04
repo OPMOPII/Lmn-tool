@@ -1,0 +1,65 @@
+name: Sync update manifest
+
+on:
+  push:
+    branches:
+      - main
+    paths:
+      - lmn
+
+permissions:
+  contents: write
+
+jobs:
+  sync-manifest:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check out main
+        uses: actions/checkout@v4
+        with:
+          ref: main
+
+      - name: Generate version.json
+        shell: bash
+        run: |
+          python3 - <<'PY'
+          import ast
+          import hashlib
+          import json
+          import re
+          from pathlib import Path
+
+          source_path = Path("lmn")
+          source = source_path.read_bytes()
+          tree = ast.parse(source.decode("utf-8"), filename="lmn")
+          version = None
+          for node in tree.body:
+              if isinstance(node, ast.Assign) and any(
+                  isinstance(target, ast.Name) and target.id == "VERSION"
+                  for target in node.targets
+              ) and isinstance(node.value, ast.Constant):
+                  version = node.value.value
+                  break
+          if not isinstance(version, str) or not re.fullmatch(r"\d+(?:\.\d+){1,3}", version):
+              raise SystemExit("lmn must define VERSION as a numeric version such as 1.2.0")
+
+          manifest = {
+              "version": version,
+              "script": "lmn",
+              "sha256": hashlib.sha256(source).hexdigest(),
+          }
+          Path("version.json").write_text(
+              json.dumps(manifest, indent=2) + "\n", encoding="utf-8"
+          )
+          print(json.dumps(manifest, indent=2))
+          PY
+
+      - name: Commit manifest if changed
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add version.json
+          if ! git diff --cached --quiet; then
+            git commit -m "chore: sync update manifest"
+            git push
+          fi
