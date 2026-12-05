@@ -9,7 +9,7 @@ import { generateAiText } from './geminiService.ts';
 
 const execFileAsync = promisify(execFile);
 
-export const VERSION = '2.0.0';
+export const VERSION = '2.0.1';
 export const APP_NAME = 'Lmn Tool';
 export const UPDATE_REPO = 'OPMOPII/Lmn-tool';
 export const UPDATE_BRANCH = 'main';
@@ -224,10 +224,12 @@ export function tokenizeCommand(input: string): string[] {
   return tokens;
 }
 
-function showBanner(): string {
+function showBanner(cols = 80): string {
+  if (cols < 44) {
+    return `${paint(`== ${APP_NAME} v${VERSION} ==`, '35;1')}\n${paint('Termux & Linux Developer CLI', '36')}`;
+  }
   const art = paint(
-    `
- _                _____           _
+    ` _                _____           _
 | |    _ __ ___  |_   _|__   ___ | |
 | |   | '_ \` _ \\   | |/ _ \\ / _ \\| |
 | |___| | | | | |  | | (_) | (_) | |
@@ -244,7 +246,7 @@ interface HelpSection {
 
 const HELP_SECTIONS: Record<string, HelpSection> = {
   core: {
-    label: 'Core (أساسيات)',
+    label: 'Core',
     commands: [
       ['help [section]', 'Show grouped commands or filter by section'],
       ['version', 'Show Lmn Tool version'],
@@ -255,7 +257,7 @@ const HELP_SECTIONS: Record<string, HelpSection> = {
     ],
   },
   project: {
-    label: 'Project (مشاريع)',
+    label: 'Project',
     commands: [
       ['new [name...]', 'Interactive smart project scaffolding wizard'],
       ['open <name>', 'Show project path and files'],
@@ -266,7 +268,7 @@ const HELP_SECTIONS: Record<string, HelpSection> = {
     ],
   },
   github: {
-    label: 'GitHub (Git / GitHub)',
+    label: 'GitHub',
     commands: [
       ['clone <repo> [dest]', 'Clone repository or owner/repo shorthand'],
       ['status', 'Show concise Git status & remotes'],
@@ -277,7 +279,7 @@ const HELP_SECTIONS: Record<string, HelpSection> = {
     ],
   },
   android: {
-    label: 'Android (أندرويد)',
+    label: 'Android',
     commands: [
       ['build [task]', 'Build Android project (./gradlew assembleDebug)'],
       ['apk [path]', 'Scan and inspect generated APK files'],
@@ -287,7 +289,7 @@ const HELP_SECTIONS: Record<string, HelpSection> = {
     ],
   },
   ai: {
-    label: 'AI (الذكاء الاصطناعي)',
+    label: 'AI Assistant',
     commands: [
       ['ask <prompt...>', 'Ask a coding or Termux question'],
       ['explain <file|text>', 'Explain a file or code snippet'],
@@ -297,7 +299,7 @@ const HELP_SECTIONS: Record<string, HelpSection> = {
     ],
   },
   package: {
-    label: 'Package (إدارة الحزم)',
+    label: 'Package Manager',
     commands: [
       ['pkg install <pkgs...>', 'Install packages via pkg/apt/pip/npm'],
       ['pkg uninstall <pkgs...>', 'Uninstall packages'],
@@ -307,7 +309,7 @@ const HELP_SECTIONS: Record<string, HelpSection> = {
     ],
   },
   system: {
-    label: 'System (النظام)',
+    label: 'System',
     commands: [
       ['info', 'Show platform, runtime, Termux & home info'],
       ['cpu', 'Show CPU architecture, cores & model'],
@@ -318,14 +320,14 @@ const HELP_SECTIONS: Record<string, HelpSection> = {
     ],
   },
   utils: {
-    label: 'Utilities (أدوات سريعة - v1.x compatible)',
+    label: 'Utilities (v1.x compatible)',
     commands: [
       ['notes [add|list|search|clear]', 'Manage session notes'],
       ['backup <path>', 'Create downloadable ZIP archive'],
       ['tree [path] [--depth N]', 'Display folder tree'],
       ['size <path>', 'Measure file or folder size'],
       ['hash <path>', 'Calculate SHA-256 checksum'],
-      ['timer <seconds>', 'Live countdown timer (0–86400s)'],
+      ['timer <seconds>', 'Live countdown timer (0-86400s)'],
       ['random [min] [max]', 'Generate random integer'],
       ['date [--utc]', 'Show local or UTC date/time'],
       ['clean [-y]', 'Clean Lmn Tool cache'],
@@ -351,7 +353,50 @@ const SECTION_ALIASES: Record<string, string> = {
   util: 'utils',
 };
 
-function showHelp(section?: string): { stdout: string; stderr: string; exitCode: number } {
+function wrapWords(text: string, width: number): string[] {
+  const words = text.split(/\s+/).filter(Boolean);
+  if (words.length === 0) return [''];
+  const result: string[] = [];
+  let line = '';
+  for (const w of words) {
+    if (!line) {
+      line = w;
+    } else if (line.length + 1 + w.length <= width) {
+      line += ` ${w}`;
+    } else {
+      result.push(line);
+      line = w;
+    }
+  }
+  if (line) result.push(line);
+  return result;
+}
+
+function formatHelpItems(commands: Array<[string, string]>, cols: number): string[] {
+  const out: string[] = [];
+  if (cols < 72) {
+    const wrapWidth = Math.max(24, cols - 4);
+    for (const [usage, desc] of commands) {
+      out.push(`  ${paint(usage, '32;1')}`);
+      for (const line of wrapWords(desc, wrapWidth)) {
+        out.push(`    ${line}`);
+      }
+    }
+  } else {
+    const colWidth = 28;
+    const descWidth = Math.max(28, cols - colWidth - 4);
+    for (const [usage, desc] of commands) {
+      const wrapped = wrapWords(desc, descWidth);
+      out.push(`  ${paint(usage.padEnd(colWidth, ' '), '32;1')} ${wrapped[0]}`);
+      for (const extra of wrapped.slice(1)) {
+        out.push(`  ${' '.repeat(colWidth)} ${extra}`);
+      }
+    }
+  }
+  return out;
+}
+
+function showHelp(section?: string, cols = 80): { stdout: string; stderr: string; exitCode: number } {
   if (section) {
     const key = SECTION_ALIASES[section.toLowerCase()];
     if (!key || !HELP_SECTIONS[key]) {
@@ -364,33 +409,36 @@ function showHelp(section?: string): { stdout: string; stderr: string; exitCode:
       };
     }
     const sec = HELP_SECTIONS[key];
-    const lines = [title(sec.label)];
-    for (const [usage, desc] of sec.commands) {
-      lines.push(`  ${paint(usage.padEnd(30, ' '), '32;1')} ${desc}`);
-    }
+    const lines = [title(sec.label), ...formatHelpItems(sec.commands, cols)];
     lines.push(`\nTip: Run ${paint('lmn help', '36')} to view all groups.`);
     return { stdout: lines.join('\n'), stderr: '', exitCode: 0 };
   }
 
   const lines = [
-    showBanner(),
+    showBanner(cols),
     '',
-    'Usage: lmn <command> [options]  |  lmn <group> <command> [options]',
-    'Filter by group: lmn help <core|project|github|android|ai|package|system|utils>',
+    ...(cols < 64
+      ? [
+          'Usage: lmn <cmd>  |  lmn <group> <cmd>',
+          'Filter: lmn help <section>',
+          ...wrapWords(`Sections: ${Object.keys(HELP_SECTIONS).join(', ')}`, Math.max(24, cols - 1)),
+        ]
+      : [
+          'Usage: lmn <command> [options]  |  lmn <group> <command> [options]',
+          'Filter by group: lmn help <core|project|github|android|ai|package|system|utils>',
+        ]),
   ];
 
   for (const [key, sec] of Object.entries(HELP_SECTIONS)) {
     lines.push(title(`${sec.label}  [${key}]`));
-    for (const [usage, desc] of sec.commands) {
-      lines.push(`  ${paint(usage.padEnd(30, ' '), '32;1')} ${desc}`);
-    }
+    lines.push(...formatHelpItems(sec.commands, cols));
   }
 
   lines.push('\nExamples:');
   lines.push('  lmn new my app');
   lines.push('  lmn help android');
   lines.push('  lmn github status');
-  lines.push('  lmn ai ask "how do I check open ports in Linux?"');
+  lines.push('  lmn ai ask "Explain Termux PATH"');
   lines.push('  lmn update --check');
   return { stdout: lines.join('\n'), stderr: '', exitCode: 0 };
 }
@@ -422,7 +470,8 @@ async function whichExecutable(name: string): Promise<string | null> {
   }
 }
 
-async function cmdDoctor(): Promise<{ stdout: string; stderr: string; exitCode: number }> {
+async function cmdDoctor(cols = 80): Promise<{ stdout: string; stderr: string; exitCode: number }> {
+  const detailCap = Math.max(16, cols - 19);
   const checks: Array<{ name: string; cmd: string; args: string[] }> = [
     { name: 'node', cmd: process.execPath, args: ['--version'] },
     { name: 'npm', cmd: 'npm', args: ['--version'] },
@@ -457,13 +506,14 @@ async function cmdDoctor(): Promise<{ stdout: string; stderr: string; exitCode: 
         const res = await execFileAsync(check.cmd, check.args, { timeout: 4000 });
         const combined = `${res.stdout || ''}\n${res.stderr || ''}`.trim();
         const firstLine = combined.split(/\r?\n/).find((l) => l.trim().length > 0);
-        if (firstLine) detail = firstLine.trim().slice(0, 65);
+        if (firstLine) detail = firstLine.trim();
       } catch (err: unknown) {
         const execErr = err as { stdout?: string; stderr?: string };
         const combined = `${execErr.stdout || ''}\n${execErr.stderr || ''}`.trim();
         const firstLine = combined.split(/\r?\n/).find((l) => l.trim().length > 0);
-        detail = firstLine ? firstLine.trim().slice(0, 65) : 'Installed (version check unavailable)';
+        detail = firstLine ? firstLine.trim() : 'Installed';
       }
+      if (detail.length > detailCap) detail = detail.slice(0, detailCap - 1) + '…';
       return {
         found: true,
         line: `${paint('FOUND', '32')}    ${check.name.padEnd(8, ' ')} ${detail}`,
@@ -1929,7 +1979,7 @@ async function cmdUpdate(args: string[]): Promise<{ stdout: string; stderr: stri
   }
 }
 
-export async function runLmnCommand(rawInput: string): Promise<CommandResult> {
+export async function runLmnCommand(rawInput: string, columns = 80): Promise<CommandResult> {
   const started = Date.now();
   ensureSandboxSeeded();
 
@@ -1945,7 +1995,7 @@ export async function runLmnCommand(rawInput: string): Promise<CommandResult> {
   }
 
   if (!cmd || cmd === 'help' || cmd === '-h' || cmd === '--help') {
-    const res = showHelp(args[0]);
+    const res = showHelp(args[0], columns);
     return { ...res, command: trimmed || 'lmn help', durationMs: Date.now() - started };
   }
 
@@ -1955,25 +2005,25 @@ export async function runLmnCommand(rawInput: string): Promise<CommandResult> {
   if (cmd === 'core') {
     const sub = args[0]?.toLowerCase();
     const rest = args.slice(1);
-    if (!sub) res = showHelp('core');
-    else if (sub === 'help') res = showHelp(rest[0]);
+    if (!sub) res = showHelp('core', columns);
+    else if (sub === 'help') res = showHelp(rest[0], columns);
     else if (sub === 'version') res = { stdout: `${APP_NAME} ${VERSION}`, stderr: '', exitCode: 0 };
     else if (sub === 'update') res = await cmdUpdate(rest);
-    else if (sub === 'doctor') res = await cmdDoctor();
+    else if (sub === 'doctor') res = await cmdDoctor(columns);
     else if (sub === 'config') res = cmdConfig(rest);
     else if (sub === 'self-test') res = await cmdSelfTest();
-    else res = showHelp('core');
+    else res = showHelp('core', columns);
   } else if (cmd === 'project') {
     const sub = args[0]?.toLowerCase();
     const rest = args.slice(1);
-    if (!sub) res = showHelp('project');
+    if (!sub) res = showHelp('project', columns);
     else if (sub === 'new') res = cmdNewStart(rest);
     else if (sub === 'open') res = cmdProjectOpen(rest);
     else if (sub === 'list') res = cmdProjects(rest);
     else if (sub === 'rename') res = cmdProjectRename(rest);
     else if (sub === 'delete') res = cmdProjectDelete(rest);
     else if (sub === 'search') res = cmdProjectSearch(rest);
-    else res = showHelp('project');
+    else res = showHelp('project', columns);
   } else if (cmd === 'github') {
     res = await cmdGithub(args[0]?.toLowerCase() ?? '', args.slice(1));
   } else if (cmd === 'android') {
@@ -1985,14 +2035,14 @@ export async function runLmnCommand(rawInput: string): Promise<CommandResult> {
   } else if (cmd === 'system') {
     const sub = args[0]?.toLowerCase();
     const rest = args.slice(1);
-    if (!sub) res = showHelp('system');
+    if (!sub) res = showHelp('system', columns);
     else if (sub === 'info') res = cmdInfo();
     else if (sub === 'cpu') res = cmdCpu();
     else if (sub === 'ram' || sub === 'memory') res = cmdMemory();
     else if (sub === 'storage') res = cmdStorage(rest);
     else if (sub === 'battery') res = await cmdBattery();
     else if (sub === 'network') res = await cmdNetwork();
-    else res = showHelp('system');
+    else res = showHelp('system', columns);
   } else {
     // Top-level commands & full v1.x compatibility
     switch (cmd) {
@@ -2003,7 +2053,7 @@ export async function runLmnCommand(rawInput: string): Promise<CommandResult> {
         res = await cmdUpdate(args);
         break;
       case 'doctor':
-        res = await cmdDoctor();
+        res = await cmdDoctor(columns);
         break;
       case 'config':
         res = cmdConfig(args);
@@ -2132,7 +2182,7 @@ export interface CommandCatalogItem {
 
 export const COMMAND_CATALOG: CommandCatalogItem[] = [
   { name: 'help', category: 'Core', usage: 'lmn help [section]', summary: 'Grouped command reference', defaultCommand: 'lmn help' },
-  { name: 'version', category: 'Core', usage: 'lmn version', summary: 'Show Lmn Tool v2.0.0', defaultCommand: 'lmn version' },
+  { name: 'version', category: 'Core', usage: 'lmn version', summary: 'Show Lmn Tool v2.0.1', defaultCommand: 'lmn version' },
   { name: 'update', category: 'Core', usage: 'lmn update --check', summary: 'Check GitHub update manifest', defaultCommand: 'lmn update --check' },
   { name: 'doctor', category: 'Core', usage: 'lmn doctor', summary: 'Check installed dev tools', defaultCommand: 'lmn doctor' },
   { name: 'config', category: 'Core', usage: 'lmn config show', summary: 'View/set tool configuration', defaultCommand: 'lmn config show' },

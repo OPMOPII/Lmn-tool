@@ -29,7 +29,9 @@ async function startServer() {
 
   app.post('/api/run', async (req, res) => {
     const command = typeof req.body?.command === 'string' ? req.body.command : '';
-    const result = await runLmnCommand(command);
+    const rawCols = Number(req.body?.columns);
+    const columns = Number.isFinite(rawCols) && rawCols >= 32 ? Math.min(200, Math.floor(rawCols)) : 80;
+    const result = await runLmnCommand(command, columns);
     res.json(result);
   });
 

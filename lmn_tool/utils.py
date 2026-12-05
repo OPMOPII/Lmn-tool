@@ -7,6 +7,7 @@ import os
 import shutil
 import subprocess
 import sys
+import textwrap
 from pathlib import Path
 from typing import Any, Optional, Sequence
 
@@ -32,6 +33,15 @@ DEFAULT_CONFIG: dict[str, Any] = {
 _USE_COLOR = sys.stdout.isatty() and "NO_COLOR" not in os.environ
 
 
+def get_terminal_width() -> int:
+    """Return current terminal column width with a mobile-friendly fallback."""
+    env_cols = os.environ.get("COLUMNS", "").strip()
+    if env_cols.isdigit():
+        return max(32, int(env_cols))
+    cols = shutil.get_terminal_size(fallback=(48, 24)).columns
+    return max(32, cols)
+
+
 def paint(text: str, code: str) -> str:
     return f"\033[{code}m{text}\033[0m" if _USE_COLOR else text
 
@@ -53,24 +63,40 @@ def info_line(message: str) -> None:
 
 
 def title(message: str) -> None:
+    cols = get_terminal_width()
+    line_len = min(max(12, len(message)), max(16, cols - 2))
     print("\n" + paint(message, "36;1"))
-    print(paint("─" * max(12, len(message)), "36"))
+    print(paint("─" * line_len, "36"))
+
+
+def wrap_indented(text: str, indent: str = "  ", width: Optional[int] = None) -> str:
+    cols = width if width is not None else get_terminal_width()
+    target_width = max(24, cols - 1)
+    return textwrap.fill(
+        text,
+        width=target_width,
+        initial_indent=indent,
+        subsequent_indent=indent,
+    )
 
 
 def show_banner() -> None:
-    print(
-        paint(
-            r"""
- _                _____           _
+    cols = get_terminal_width()
+    if cols >= 44:
+        print(
+            paint(
+                r""" _                _____           _
 | |    _ __ ___  |_   _|__   ___ | |
 | |   | '_ ` _ \   | |/ _ \ / _ \| |
 | |___| | | | | |  | | (_) | (_) | |
-|_____|_| |_| |_|  |_|\___/ \___/|_|
-""",
-            "35;1",
+|_____|_| |_| |_|  |_|\___/ \___/|_|""",
+                "35;1",
+            )
         )
-    )
-    print(paint(f"{APP_NAME} v{VERSION}", "36;1"))
+        print(paint(f"{APP_NAME} v{VERSION}", "36;1"))
+    else:
+        print(paint(f"== {APP_NAME} v{VERSION} ==", "35;1"))
+        print(paint("Termux & Linux Developer CLI", "36"))
 
 
 def is_termux() -> bool:

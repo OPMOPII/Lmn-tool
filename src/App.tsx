@@ -120,7 +120,7 @@ function formatTimer(seconds: number): string {
 export function App() {
   const [entries, setEntries] = useState<TerminalEntry[]>([]);
   const [commands, setCommands] = useState<CommandCatalogItem[]>([]);
-  const [version, setVersion] = useState('2.0.0');
+  const [version, setVersion] = useState('2.0.1');
   const [input, setInput] = useState('');
   const [history, setHistory] = useState<string[]>([]);
   const [historyIndex, setHistoryIndex] = useState<number>(-1);
@@ -271,10 +271,15 @@ export function App() {
       setRunning(true);
 
       try {
+        const availWidth =
+          typeof window !== 'undefined'
+            ? window.innerWidth - (window.innerWidth >= 1024 ? 336 : 32)
+            : 720;
+        const columns = Math.max(38, Math.min(96, Math.floor(availWidth / 8)));
         const response = await fetch('/api/run', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ command: trimmed }),
+          body: JSON.stringify({ command: trimmed, columns }),
         });
         const data = await response.json();
         applyCommandResponse(trimmed, data);
@@ -604,41 +609,42 @@ export function App() {
 
       {/* Main Terminal */}
       <main className="flex min-w-0 flex-1 flex-col bg-zinc-950">
-        <header className="flex items-center justify-between border-b border-zinc-800 bg-zinc-900/70 px-4 py-2.5">
-          <div className="flex items-center gap-2.5">
+        <header className="flex items-center justify-between gap-2 border-b border-zinc-800 bg-zinc-900/70 px-3 py-2 sm:px-4 sm:py-2.5">
+          <div className="flex min-w-0 items-center gap-2">
             <button
               type="button"
               onClick={() => setSidebarOpen(true)}
-              className="rounded-md border border-zinc-800 bg-zinc-900 p-1.5 text-zinc-300 hover:bg-zinc-800 lg:hidden"
+              className="shrink-0 rounded-md border border-zinc-800 bg-zinc-900 p-1.5 text-zinc-300 hover:bg-zinc-800 lg:hidden"
               aria-label="Open command menu"
             >
               <Menu className="h-4 w-4" />
             </button>
-            <div className="flex items-center gap-1.5">
+            <div className="hidden items-center gap-1.5 sm:flex">
               <span className="h-2.5 w-2.5 rounded-full bg-rose-500/80" />
               <span className="h-2.5 w-2.5 rounded-full bg-amber-400/80" />
               <span className="h-2.5 w-2.5 rounded-full bg-emerald-500/80" />
             </div>
-            <span className="ml-2 font-mono text-xs text-zinc-300">
-              lmn v{version} — Termux &amp; Linux Developer Toolbox
+            <span className="truncate font-mono text-xs text-zinc-300 sm:ml-2">
+              lmn v{version}
+              <span className="hidden md:inline"> — Termux &amp; Linux Developer Toolbox</span>
             </span>
           </div>
 
-          <div className="flex items-center gap-2">
+          <div className="flex shrink-0 items-center gap-1.5 sm:gap-2">
             <button
               type="button"
               onClick={() => void executeCommand('lmn new')}
-              className="inline-flex items-center gap-1.5 rounded-md border border-cyan-500/30 bg-cyan-500/10 px-2.5 py-1 text-xs font-medium text-cyan-300 transition hover:bg-cyan-500/20"
+              className="inline-flex items-center gap-1 rounded-md border border-cyan-500/30 bg-cyan-500/10 px-2 py-1 text-[11px] font-medium text-cyan-300 transition hover:bg-cyan-500/20 sm:px-2.5 sm:text-xs"
             >
-              + New Project
+              + New<span className="hidden sm:inline"> Project</span>
             </button>
             <button
               type="button"
               onClick={() => void executeCommand('lmn help', false)}
-              className="inline-flex items-center gap-1.5 rounded-md border border-zinc-800 bg-zinc-900 px-2.5 py-1 text-xs text-zinc-300 transition hover:border-zinc-700 hover:bg-zinc-800"
+              className="inline-flex items-center gap-1 rounded-md border border-zinc-800 bg-zinc-900 px-2 py-1 text-[11px] text-zinc-300 transition hover:border-zinc-700 hover:bg-zinc-800 sm:gap-1.5 sm:px-2.5 sm:text-xs"
             >
               <RotateCcw className="h-3.5 w-3.5" />
-              Help
+              <span className="hidden sm:inline">Help</span>
             </button>
             <button
               type="button"
@@ -648,17 +654,17 @@ export function App() {
                 setPendingPrompt(null);
                 inputRef.current?.focus();
               }}
-              className="inline-flex items-center gap-1.5 rounded-md border border-zinc-800 bg-zinc-900 px-2.5 py-1 text-xs text-zinc-300 transition hover:border-zinc-700 hover:bg-zinc-800"
+              className="inline-flex items-center gap-1 rounded-md border border-zinc-800 bg-zinc-900 px-2 py-1 text-[11px] text-zinc-300 transition hover:border-zinc-700 hover:bg-zinc-800 sm:gap-1.5 sm:px-2.5 sm:text-xs"
             >
               <Trash2 className="h-3.5 w-3.5" />
-              Clear
+              <span className="hidden sm:inline">Clear</span>
             </button>
           </div>
         </header>
 
         <div
           onClick={handleTerminalAreaClick}
-          className="flex-1 cursor-text overflow-y-auto px-4 py-4 font-mono text-[13px] leading-relaxed sm:px-6"
+          className="flex-1 cursor-text overflow-y-auto px-3 py-3 font-mono text-xs leading-relaxed sm:px-6 sm:py-4 sm:text-[13px]"
         >
           {entries.length === 0 && (
             <div className="mb-4 text-xs text-zinc-500">

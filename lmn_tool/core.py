@@ -14,6 +14,7 @@ import stat
 import subprocess
 import sys
 import tempfile
+import textwrap
 import urllib.error
 import urllib.parse
 import urllib.request
@@ -36,6 +37,7 @@ from lmn_tool.utils import (
     DEFAULT_CONFIG,
     NOTES_FILE,
     error,
+    get_terminal_width,
     human_bytes,
     load_config,
     ok,
@@ -49,7 +51,7 @@ from lmn_tool.utils import (
 
 HELP_SECTIONS: dict[str, dict[str, object]] = {
     "core": {
-        "label": "Core (أساسيات)",
+        "label": "Core",
         "commands": [
             ("help [section]", "Show grouped commands or a specific section"),
             ("version", "Show Lmn Tool version"),
@@ -60,18 +62,18 @@ HELP_SECTIONS: dict[str, dict[str, object]] = {
         ],
     },
     "project": {
-        "label": "Project (مشاريع)",
+        "label": "Project",
         "commands": [
             ("new [name...]", "Interactive smart project scaffolding wizard"),
             ("open <name>", "Show project path or open in $EDITOR"),
-            ("list [path]", "List projects in ~/Projects (alias: lmn projects)"),
+            ("list [path]", "List projects in ~/Projects (alias: projects)"),
             ("rename <old> <new>", "Rename a project folder"),
             ("delete <name> [-y]", "Delete a project folder safely"),
             ("search <query>", "Search projects by name"),
         ],
     },
     "github": {
-        "label": "GitHub (Git / GitHub)",
+        "label": "GitHub",
         "commands": [
             ("clone <repo> [dest]", "Clone URL or owner/repo shorthand"),
             ("status", "Show concise Git status & branch summary"),
@@ -82,7 +84,7 @@ HELP_SECTIONS: dict[str, dict[str, object]] = {
         ],
     },
     "android": {
-        "label": "Android (أندرويد)",
+        "label": "Android",
         "commands": [
             ("build [task]", "Build Android project (./gradlew assembleDebug)"),
             ("apk [path]", "Locate built APK files and show sizes"),
@@ -92,7 +94,7 @@ HELP_SECTIONS: dict[str, dict[str, object]] = {
         ],
     },
     "ai": {
-        "label": "AI (الذكاء الاصطناعي)",
+        "label": "AI Assistant",
         "commands": [
             ("ask <prompt...>", "Ask a coding or Termux question"),
             ("explain <file|text>", "Explain code or a command"),
@@ -102,7 +104,7 @@ HELP_SECTIONS: dict[str, dict[str, object]] = {
         ],
     },
     "package": {
-        "label": "Package (إدارة الحزم)",
+        "label": "Package Manager",
         "commands": [
             ("pkg install <pkgs...>", "Install packages via pkg/apt/pip/npm"),
             ("pkg uninstall <pkgs...>", "Remove packages"),
@@ -112,18 +114,18 @@ HELP_SECTIONS: dict[str, dict[str, object]] = {
         ],
     },
     "system": {
-        "label": "System (النظام)",
+        "label": "System",
         "commands": [
             ("info", "Show platform, Python, Termux, and home info"),
             ("cpu", "Show CPU architecture, cores, and model"),
-            ("ram", "Show memory usage (alias: lmn memory)"),
+            ("ram", "Show memory usage (alias: memory)"),
             ("storage [path]", "Show disk usage"),
             ("battery", "Show battery percentage & status"),
             ("network", "Show local IP, DNS, and GitHub HTTPS check"),
         ],
     },
     "utils": {
-        "label": "Utilities (أدوات سريعة - v1.x compatible)",
+        "label": "Utilities (v1.x compatible)",
         "commands": [
             ("notes [add|list|search|clear]", "Manage local quick notes"),
             ("backup <path>", "Create timestamped ZIP backup in ~/LmnBackups"),
@@ -157,7 +159,31 @@ SECTION_ALIASES = {
 }
 
 
+def _print_help_items(commands: list[tuple[str, str]], cols: int) -> None:
+    if cols < 72:
+        wrap_width = max(24, cols - 4)
+        for usage, desc in commands:
+            print(f"  {paint(usage, '32;1')}")
+            print(
+                textwrap.fill(
+                    desc,
+                    width=wrap_width,
+                    initial_indent="    ",
+                    subsequent_indent="    ",
+                )
+            )
+    else:
+        col_width = 28
+        desc_width = max(28, cols - col_width - 4)
+        for usage, desc in commands:
+            wrapped = textwrap.wrap(desc, width=desc_width) or [""]
+            print(f"  {paint(usage.ljust(col_width), '32;1')} {wrapped[0]}")
+            for extra in wrapped[1:]:
+                print(f"  {' ' * col_width} {extra}")
+
+
 def print_help(section: Optional[str] = None) -> int:
+    cols = get_terminal_width()
     if section:
         key = SECTION_ALIASES.get(section.lower())
         if not key or key not in HELP_SECTIONS:
@@ -166,19 +192,28 @@ def print_help(section: Optional[str] = None) -> int:
             return 2
         info = HELP_SECTIONS[key]
         title(str(info["label"]))
-        for usage, desc in info["commands"]:  # type: ignore[attr-defined]
-            print(f"  {paint(usage.ljust(30), '32;1')} {desc}")
+        _print_help_items(info["commands"], cols)  # type: ignore[arg-type]
         print(f"\nTip: Run {paint('lmn help', '36')} to view all groups.")
         return 0
 
     show_banner()
-    print("\nUsage: lmn <command> [options]  |  lmn <group> <command> [options]")
-    print("Filter by group: lmn help <core|project|github|android|ai|package|system|utils>")
+    if cols < 64:
+        print("\nUsage: lmn <cmd>  |  lmn <group> <cmd>")
+        print("Filter: lmn help <section>")
+        print(
+            textwrap.fill(
+                "Sections: " + ", ".join(HELP_SECTIONS.keys()),
+                width=max(24, cols - 1),
+                subsequent_indent="  ",
+            )
+        )
+    else:
+        print("\nUsage: lmn <command> [options]  |  lmn <group> <command> [options]")
+        print("Filter: lmn help <core|project|github|android|ai|package|system|utils>")
 
     for key, info in HELP_SECTIONS.items():
         title(f"{info['label']}  [{key}]")
-        for usage, desc in info["commands"]:  # type: ignore[attr-defined]
-            print(f"  {paint(usage.ljust(30), '32;1')} {desc}")
+        _print_help_items(info["commands"], cols)  # type: ignore[arg-type]
 
     print("\nExamples:")
     print("  lmn new my app")
@@ -200,6 +235,8 @@ def cmd_version(_args: argparse.Namespace) -> int:
 
 
 def cmd_doctor(_args: argparse.Namespace) -> int:
+    cols = get_terminal_width()
+    detail_cap = max(16, cols - 19)
     title("Environment check")
     checks = {
         "python": [sys.executable, "--version"],
@@ -230,9 +267,11 @@ def cmd_doctor(_args: argparse.Namespace) -> int:
         try:
             result = run_command(command, timeout=5)
             first_line = (result.stdout or "").strip().splitlines()
-            detail = first_line[0][:65] if first_line else "Installed"
+            detail = first_line[0].strip() if first_line else "Installed"
         except (OSError, subprocess.TimeoutExpired):
-            detail = "Installed (version check unavailable)"
+            detail = "Installed"
+        if len(detail) > detail_cap:
+            detail = detail[: detail_cap - 1] + "…"
         print(f"{paint('FOUND', '32')}    {name:<8} {detail}")
     print(f"\nDetected {found} of {len(checks)} tools.")
     return 0

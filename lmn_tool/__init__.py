@@ -1,6 +1,6 @@
 """Lmn Tool — modular developer toolbox for Termux and Linux."""
 
-VERSION = "2.0.0"
+VERSION = "2.0.1"
 APP_NAME = "Lmn Tool"
 UPDATE_REPO = "OPMOPII/Lmn-tool"
 UPDATE_BRANCH = "main"

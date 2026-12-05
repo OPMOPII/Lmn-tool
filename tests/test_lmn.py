@@ -108,6 +108,18 @@ class LmnCliTests(unittest.TestCase):
         self.assertIn('APP_NAME = "Lmn Tool"', source)
         self.assertIn("def main(", source)
 
+    def test_mobile_terminal_layout(self) -> None:
+        import os
+        import re
+
+        with patch.dict(os.environ, {"COLUMNS": "40"}):
+            code, out = self._run("help")
+        self.assertEqual(code, 0)
+        # Ensure no mixed RTL Arabic text that breaks/reverses in Termux
+        self.assertIsNone(re.search(r"[\u0600-\u06FF]", out))
+        for line in out.splitlines():
+            self.assertLessEqual(len(line), 44, f"Line too wide for Termux mobile: {line!r}")
+
     def test_self_test_passes(self) -> None:
         code, out = self._run("self-test")
         self.assertEqual(code, 0)
