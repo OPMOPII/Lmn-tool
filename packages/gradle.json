@@ -33,7 +33,7 @@
   "update": {
     "termux": [
       "pkg update -y",
-      "pkg upgrade -y gradle"
+      "pkg install -y gradle"
     ],
     "linux": [
       "sudo apt-get update",

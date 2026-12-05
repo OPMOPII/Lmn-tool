@@ -559,9 +559,122 @@ function cmdInfo(): { stdout: string; stderr: string; exitCode: number } {
   return { stdout: lines.join('\n'), stderr: '', exitCode: 0 };
 }
 
-async function whichExecutable(name: string): Promise<string | null> {
+function isTermuxEnv(): boolean {
+  return (process.env.PREFIX ?? '').startsWith('/data/data/com.termux');
+}
+
+function getToolExtraBins(): string[] {
+  return [
+    path.join(LMN_HOME, '.local', 'bin'),
+    path.join(LMN_HOME, '.local', 'share', 'flutter', 'bin'),
+    path.join(LMN_HOME, '.local', 'share', 'kotlin', 'kotlinc', 'bin'),
+    path.join(LMN_HOME, '.cargo', 'bin'),
+    path.join(LMN_HOME, '.npm-global', 'bin'),
+    path.join(LMN_HOME, 'bin'),
+  ];
+}
+
+function getToolExecEnv(): NodeJS.ProcessEnv {
+  const extra = getToolExtraBins();
+  const currentPath = (process.env.PATH ?? '')
+    .split(path.delimiter)
+    .filter((p) => p && !p.endsWith(`${path.sep}node_modules${path.sep}.bin`) && p !== 'node_modules/.bin');
+  const mergedPath = [...extra, ...currentPath.filter((p) => !extra.includes(p))].join(path.delimiter);
+  const env: NodeJS.ProcessEnv = {
+    ...process.env,
+    HOME: LMN_HOME,
+    PATH: mergedPath,
+    DEBIAN_FRONTEND: 'noninteractive',
+  };
+  const isRoot = typeof process.getuid === 'function' && process.getuid() === 0;
+  let usrLocalWritable = false;
   try {
-    const { stdout } = await execFileAsync('which', [name], { timeout: 3000 });
+    fs.accessSync('/usr/local', fs.constants.W_OK);
+    usrLocalWritable = true;
+  } catch {
+    usrLocalWritable = false;
+  }
+  if (!isTermuxEnv() && !isRoot && !usrLocalWritable && !env.NPM_CONFIG_PREFIX && !env.npm_config_prefix) {
+    const npmGlobalDir = path.join(LMN_HOME, '.npm-global');
+    fs.mkdirSync(npmGlobalDir, { recursive: true });
+    env.NPM_CONFIG_PREFIX = npmGlobalDir;
+    env.npm_config_prefix = npmGlobalDir;
+  }
+  return env;
+}
+
+function prepareShellStep(rawStep: string): string {
+  const trimmed = rawStep.trim();
+  if (trimmed.startsWith('sudo ')) {
+    const isRoot = typeof process.getuid === 'function' && process.getuid() === 0;
+    if (isTermuxEnv() || isRoot || !fs.existsSync('/usr/bin/sudo')) {
+      return trimmed.slice(5).trim();
+    }
+  }
+  return trimmed;
+}
+
+async function runShellStep(
+  rawStep: string,
+  timeoutMs = 120_000,
+): Promise<{ exitCode: number; output: string }> {
+  const cmdStr = prepareShellStep(rawStep);
+  const bashBin = fs.existsSync('/bin/bash') ? '/bin/bash' : '/bin/sh';
+  try {
+    const { stdout, stderr } = await execFileAsync(bashBin, ['-c', cmdStr], {
+      env: getToolExecEnv(),
+      timeout: timeoutMs,
+      maxBuffer: 4 * 1024 * 1024,
+    });
+    return { exitCode: 0, output: `${stdout || ''}\n${stderr || ''}`.trim() };
+  } catch (err: unknown) {
+    const execErr = err as { code?: number | string; stdout?: string; stderr?: string; message?: string };
+    const exitCode = typeof execErr.code === 'number' ? execErr.code : 1;
+    const combined = `${execErr.stdout || ''}\n${execErr.stderr || ''}`.trim() || execErr.message || 'Command failed';
+    return { exitCode, output: combined };
+  }
+}
+
+async function executePackageSteps(
+  steps: string[],
+  actionLabel: string,
+): Promise<{ ok: boolean; logs: string[] }> {
+  const logs: string[] = [];
+  if (steps.length === 0) {
+    logs.push(warn(`No automated commands defined for ${actionLabel}.`));
+    return { ok: false, logs };
+  }
+  for (let i = 0; i < steps.length; i += 1) {
+    const cmdStr = prepareShellStep(steps[i]);
+    logs.push(`  [${i + 1}/${steps.length}] ${cmdStr}`);
+    const res = await runShellStep(cmdStr);
+    if (res.output) {
+      const tail = res.output.split(/\r?\n/).filter(Boolean).slice(-6);
+      for (const line of tail) logs.push(`    ${line}`);
+    }
+    if (res.exitCode !== 0) {
+      logs.push(errLine(`Command failed with exit code ${res.exitCode}: ${cmdStr}`));
+      return { ok: false, logs };
+    }
+  }
+  return { ok: true, logs };
+}
+
+async function whichExecutable(name: string): Promise<string | null> {
+  for (const dir of getToolExtraBins()) {
+    const candidate = path.join(dir, name);
+    try {
+      fs.accessSync(candidate, fs.constants.X_OK);
+      if (fs.statSync(candidate).isFile()) return candidate;
+    } catch {
+      // continue
+    }
+  }
+  try {
+    const { stdout } = await execFileAsync('which', [name], {
+      env: getToolExecEnv(),
+      timeout: 3000,
+    });
     return stdout.trim() || null;
   } catch {
     return null;
@@ -653,7 +766,7 @@ async function inspectPackageStatus(
   const parts = (spec.check || `${spec.binary} --version`).split(/\s+/);
   let raw = 'Installed';
   try {
-    const res = await execFileAsync(foundPath, parts.slice(1), { timeout: 4000 });
+    const res = await execFileAsync(foundPath, parts.slice(1), { env: getToolExecEnv(), timeout: 4000 });
     const combined = `${res.stdout || ''}\n${res.stderr || ''}`.trim();
     const first = combined.split(/\r?\n/).find((l) => l.trim().length > 0);
     if (first) raw = first.trim();
@@ -676,6 +789,20 @@ async function inspectPackageStatus(
   return { installed: true, version, raw };
 }
 
+function isOutdatedVersion(currentVer: string, latestVer: string | null): boolean {
+  if (!currentVer || !latestVer) return false;
+  try {
+    const curMatch = currentVer.match(/(\d+(?:\.\d+){0,3})/);
+    const latMatch = latestVer.match(/(\d+(?:\.\d+){0,3})/);
+    if (!curMatch || !latMatch) return false;
+    const cur = curMatch[1].split('.').map((p) => Number.parseInt(p, 10));
+    const lat = latMatch[1].split('.').map((p) => Number.parseInt(p, 10));
+    return compareVersions(cur, lat) < 0;
+  } catch {
+    return false;
+  }
+}
+
 async function fetchLatestPkgVersion(spec: PackageSpec): Promise<string | null> {
   const st = spec.latest_strategy;
   if (!st || !st.type || st.type === 'none') return null;
@@ -693,7 +820,10 @@ async function fetchLatestPkgVersion(spec: PackageSpec): Promise<string | null> 
       const r = await fetch(`https://api.github.com/repos/${st.repo}/releases/latest`, { headers, signal: controller.signal });
       if (!r.ok) return null;
       const data = (await r.json()) as { tag_name?: string };
-      return data.tag_name ? data.tag_name.replace(/^v/, '') : null;
+      if (!data.tag_name) return null;
+      const stripped = data.tag_name.replace(/^v/, '');
+      const m = stripped.match(/(\d+(?:[._]\d+){1,3})/);
+      return m ? m[1].replaceAll('_', '.') : stripped;
     }
     if (st.type === 'flutter_releases' && st.url) {
       const r = await fetch(st.url, { headers, signal: controller.signal });
@@ -708,6 +838,24 @@ async function fetchLatestPkgVersion(spec: PackageSpec): Promise<string | null> 
       const data = (await r.json()) as Array<{ lts?: unknown; version?: string }>;
       const item = data.find((d) => Boolean(d.lts));
       return item?.version ? item.version.replace(/^v/, '') : null;
+    }
+    if (st.type === 'go_dl') {
+      const r = await fetch(st.url || 'https://go.dev/dl/?mode=json', { headers, signal: controller.signal });
+      if (!r.ok) return null;
+      const data = (await r.json()) as Array<{ version?: string }>;
+      return data[0]?.version ? data[0].version.replace(/^go/, '') : null;
+    }
+    if (st.type === 'endoflife' && st.url) {
+      const r = await fetch(st.url, { headers, signal: controller.signal });
+      if (!r.ok) return null;
+      const data = (await r.json()) as Array<{ latest?: string }>;
+      return data[0]?.latest ? String(data[0].latest) : null;
+    }
+    if (st.type === 'adoptium_lts' && st.url) {
+      const r = await fetch(st.url, { headers, signal: controller.signal });
+      if (!r.ok) return null;
+      const data = (await r.json()) as { most_recent_lts?: number | string };
+      return data.most_recent_lts ? String(data.most_recent_lts) : null;
     }
   } catch {
     return null;
@@ -2113,6 +2261,7 @@ async function cmdInstall(
 
   const lines = [`Checking ${spec.display_name}...`];
   const st = await inspectPackageStatus(spec);
+  const platformKey = isTermuxEnv() ? 'termux' : 'linux';
 
   if (st.installed) {
     lines.push(`${paint('✓', '32;1')} ${spec.display_name} installed`);
@@ -2120,13 +2269,23 @@ async function cmdInstall(
     lines.push('\nChecking updates...');
     const latest = await fetchLatestPkgVersion(spec);
     if (autoYes) {
-      const steps = spec.update?.linux ?? spec.update?.termux ?? [];
-      lines.push(infoLine(`Update command(s) for ${spec.display_name}:`));
-      for (const s of steps) lines.push(`  $ ${s}`);
-      lines.push(warn('Run "lmn install ' + spec.name + '" on your Termux/Linux device to apply OS updates directly.'));
+      const steps = spec.update?.[platformKey] ?? spec.update?.linux ?? spec.update?.termux ?? [];
+      lines.push(`\nUpdating ${spec.display_name}...`);
+      const runRes = await executePackageSteps(steps, spec.display_name);
+      lines.push(...runRes.logs);
+      if (!runRes.ok) {
+        return { stdout: lines.join('\n'), stderr: errLine(`Update for ${spec.display_name} did not complete.`), exitCode: 1 };
+      }
+      const after = await inspectPackageStatus(spec);
+      if (latest && after.version && after.version === st.version && isOutdatedVersion(after.version, latest)) {
+        lines.push(warn(`${spec.display_name} remained at ${after.version} (system repository may not provide ${latest} yet).`));
+        return { stdout: lines.join('\n'), stderr: '', exitCode: 0 };
+      }
+      recordHistoryEvent('tool_update', `${spec.display_name} ${st.version} -> ${after.version || latest || 'latest'}`);
+      lines.push(`${paint('✓', '32;1')} ${spec.display_name} updated successfully (${after.version || latest || 'latest'})`);
       return { stdout: lines.join('\n'), stderr: '', exitCode: 0 };
     }
-    if (latest && st.version && latest !== st.version) {
+    if (isOutdatedVersion(st.version, latest)) {
       lines.push('A newer version is available.');
       lines.push(`Installed: ${st.version}`);
       lines.push(`Latest: ${latest}`);
@@ -2152,11 +2311,44 @@ async function cmdInstall(
   }
 
   if (autoYes) {
-    lines.push(infoLine(`Install steps for ${spec.display_name} (Termux):`));
-    for (const s of spec.install?.termux ?? []) lines.push(`  $ ${s}`);
-    lines.push(infoLine(`Install steps for ${spec.display_name} (Linux):`));
-    for (const s of spec.install?.linux ?? []) lines.push(`  $ ${s}`);
-    lines.push(warn(`In web preview sandbox, run 'lmn install ${spec.name}' on Termux/Linux to execute system package installation.`));
+    for (const reqName of spec.requirements ?? []) {
+      const reqSpec = resolvePkgSpec(reqName, registry);
+      if (!reqSpec) continue;
+      const reqStatus = await inspectPackageStatus(reqSpec);
+      if (reqStatus.installed) continue;
+      lines.push(warn(`Missing dependency: ${reqSpec.display_name} (${reqSpec.name})`));
+      lines.push(`Installing dependency ${reqSpec.display_name}...`);
+      const reqSteps = reqSpec.install?.[platformKey] ?? reqSpec.install?.linux ?? reqSpec.install?.termux ?? [];
+      const reqRun = await executePackageSteps(reqSteps, reqSpec.display_name);
+      lines.push(...reqRun.logs);
+      if (!reqRun.ok) {
+        return {
+          stdout: lines.join('\n'),
+          stderr: errLine(`Prerequisites for ${spec.display_name} failed to install.`),
+          exitCode: 1,
+        };
+      }
+    }
+
+    const steps = spec.install?.[platformKey] ?? spec.install?.linux ?? spec.install?.termux ?? [];
+    lines.push(`\nInstalling ${spec.display_name}...`);
+    const runRes = await executePackageSteps(steps, spec.display_name);
+    lines.push(...runRes.logs);
+    if (!runRes.ok) {
+      return {
+        stdout: lines.join('\n'),
+        stderr: errLine(`Could not complete ${spec.display_name} installation.`),
+        exitCode: 1,
+      };
+    }
+    const after = await inspectPackageStatus(spec);
+    recordHistoryEvent('tool_install', `${spec.display_name}${after.version ? ` (${after.version})` : ''}`);
+    if (after.installed) {
+      const verLabel = after.version ? ` (${after.version})` : '';
+      lines.push(`${paint('✓', '32;1')} ${spec.display_name}${verLabel} installed successfully`);
+    } else {
+      lines.push(warn(`${spec.display_name} files were installed, but '${spec.binary}' was not detected in PATH.`));
+    }
     return { stdout: lines.join('\n'), stderr: '', exitCode: 0 };
   }
 
@@ -2191,6 +2383,12 @@ async function cmdRemove(
   const registry = loadPackageSpecs();
   const spec = resolvePkgSpec(pkgArg, registry);
   const display = spec ? spec.display_name : pkgArg;
+  if (spec) {
+    const st = await inspectPackageStatus(spec);
+    if (!st.installed) {
+      return { stdout: warn(`${display} does not appear to be installed.`), stderr: '', exitCode: 0 };
+    }
+  }
   if (!autoYes) {
     return {
       stdout: warn(`Warning: You are removing ${display}. Continue? [y/n]`),
@@ -2204,16 +2402,19 @@ async function cmdRemove(
       },
     };
   }
-  const steps = spec ? spec.remove?.termux ?? spec.remove?.linux ?? [] : [`pkg uninstall -y ${pkgArg}`];
-  return {
-    stdout: [
-      title(`Remove ${display}`),
-      ...steps.map((s) => `  $ ${s}`),
-      warn('System package removal executes directly on Termux/Linux when confirmed.'),
-    ].join('\n'),
-    stderr: '',
-    exitCode: 0,
-  };
+  const platformKey = isTermuxEnv() ? 'termux' : 'linux';
+  const steps = spec
+    ? spec.remove?.[platformKey] ?? spec.remove?.linux ?? spec.remove?.termux ?? []
+    : [`apt-get remove -y ${pkgArg}`];
+  const lines = [title(`Removing ${display}`)];
+  const runRes = await executePackageSteps(steps, display);
+  lines.push(...runRes.logs);
+  if (!runRes.ok) {
+    return { stdout: lines.join('\n'), stderr: errLine(`Could not remove ${display}.`), exitCode: 1 };
+  }
+  recordHistoryEvent('tool_remove', display);
+  lines.push(ok(`Removed ${display}.`));
+  return { stdout: lines.join('\n'), stderr: '', exitCode: 0 };
 }
 
 async function cmdFlutter(sub: string, args: string[]): Promise<{ stdout: string; stderr: string; exitCode: number }> {
@@ -2649,7 +2850,19 @@ async function cmdUpdate(args: string[]): Promise<{ stdout: string; stderr: stri
       lines.push(ok(`Update available: ${VERSION} -> ${latestVersion} (${fileCount} file(s))`));
       return { stdout: lines.join('\n'), stderr: '', exitCode: 0 };
     }
-    lines.push(warn(`Update available (${VERSION} -> ${latestVersion}); run 'lmn update' on Termux/Linux to replace local CLI files with backup.`));
+    const pythonBin = await whichExecutable('python3');
+    const lmnEntry = path.join(process.cwd(), 'lmn');
+    if (pythonBin && fs.existsSync(lmnEntry)) {
+      lines.push(`Downloading & verifying ${fileCount} file(s)...`);
+      const res = await runShellStep(`${pythonBin} "${lmnEntry}" update`, 60_000);
+      if (res.output) lines.push(res.output);
+      return {
+        stdout: lines.join('\n'),
+        stderr: res.exitCode === 0 ? '' : errLine('Lmn Tool update did not complete.'),
+        exitCode: res.exitCode,
+      };
+    }
+    lines.push(warn(`Update available (${VERSION} -> ${latestVersion}); run 'lmn update' on Termux/Linux.`));
     return { stdout: lines.join('\n'), stderr: '', exitCode: 0 };
   } catch (exc: unknown) {
     const msg = exc instanceof Error ? exc.message : String(exc);
@@ -2757,7 +2970,7 @@ async function cmdStatus(args: string[]): Promise<{ stdout: string; stderr: stri
       specs.map(async (s, i) => {
         if (!statuses[i].installed || !statuses[i].version) return;
         const latest = await fetchLatestPkgVersion(s);
-        if (latest && latest !== statuses[i].version) updates += 1;
+        if (isOutdatedVersion(statuses[i].version, latest)) updates += 1;
       }),
     );
     lines.push(`Updates  : ${updates} available`);
@@ -2799,25 +3012,33 @@ async function cmdAllUpdate(
 
   lines.push('\nChecking installed developer tools...');
   const registry = loadPackageSpecs();
+  const specs = Object.values(registry);
+  const statuses = await Promise.all(specs.map((spec) => inspectPackageStatus(spec)));
+  const installedList = specs
+    .map((spec, idx) => ({ spec, st: statuses[idx] }))
+    .filter((entry) => entry.st.installed);
+
+  const latestList = await Promise.all(installedList.map((entry) => fetchLatestPkgVersion(entry.spec)));
   const outdated: Array<{ spec: PackageSpec; current: string; latest: string }> = [];
-  let checked = 0;
-  for (const spec of Object.values(registry)) {
-    const st = await inspectPackageStatus(spec);
-    if (!st.installed) continue;
-    checked += 1;
-    const latest = await fetchLatestPkgVersion(spec);
-    if (latest && st.version && latest !== st.version) {
+
+  for (let i = 0; i < installedList.length; i += 1) {
+    const { spec, st } = installedList[i];
+    const latest = latestList[i];
+    if (isOutdatedVersion(st.version, latest) && latest) {
       outdated.push({ spec, current: st.version, latest });
       lines.push(`  ↑ ${spec.display_name.padEnd(14, ' ')}: ${st.version} -> ${latest} (update available)`);
     } else {
       lines.push(`  ✓ ${spec.display_name.padEnd(14, ' ')}: ${st.version || 'installed'} (up to date)`);
     }
   }
-  lines.push(`\nChecked Lmn Tool and ${checked} installed tool(s).`);
+
+  lines.push(`\nChecked Lmn Tool and ${installedList.length} installed tool(s).`);
   if (!lmnHasUpdate && outdated.length === 0) {
     lines.push(ok('Everything is up to date.'));
     return { stdout: lines.join('\n'), stderr: '', exitCode: 0 };
   }
+  const pendingCount = (lmnHasUpdate ? 1 : 0) + outdated.length;
+  lines.push(`Updates pending: ${pendingCount}`);
   if (!autoYes) {
     return {
       stdout: lines.join('\n'),
@@ -2830,8 +3051,42 @@ async function cmdAllUpdate(
       },
     };
   }
-  lines.push(warn("Run 'lmn all update' directly inside Termux/Linux to apply OS package and CLI updates."));
-  return { stdout: lines.join('\n'), stderr: '', exitCode: 0 };
+
+  let exitCode = 0;
+  if (lmnHasUpdate) {
+    const updRes = await cmdUpdate([]);
+    if (updRes.stdout) lines.push(updRes.stdout);
+    if (updRes.stderr) lines.push(updRes.stderr);
+    if (updRes.exitCode !== 0) exitCode = updRes.exitCode;
+  }
+
+  const platformKey = isTermuxEnv() ? 'termux' : 'linux';
+  for (const item of outdated) {
+    const { spec, current, latest } = item;
+    const steps = spec.update?.[platformKey] ?? spec.update?.linux ?? spec.update?.termux ?? [];
+    lines.push(`\nUpdating ${spec.display_name} (${current} -> ${latest})...`);
+    const runRes = await executePackageSteps(steps, spec.display_name);
+    lines.push(...runRes.logs);
+    if (runRes.ok) {
+      const after = await inspectPackageStatus(spec);
+      if (after.version && after.version === current && isOutdatedVersion(after.version, latest)) {
+        lines.push(
+          warn(
+            `${spec.display_name} stayed at ${after.version} (system repository may not include ${latest} yet).`,
+          ),
+        );
+      } else {
+        const finalVer = after.version || latest;
+        recordHistoryEvent('tool_update', `${spec.display_name} ${current} -> ${finalVer}`);
+        lines.push(ok(`Updated ${spec.display_name} (${current} -> ${finalVer}).`));
+      }
+    } else {
+      lines.push(warn(`Could not finish updating ${spec.display_name}.`));
+      exitCode = 1;
+    }
+  }
+
+  return { stdout: lines.join('\n'), stderr: '', exitCode };
 }
 
 function cmdTemplateList(): { stdout: string; stderr: string; exitCode: number } {
@@ -3270,7 +3525,8 @@ export async function runLmnCommand(rawInput: string, columns = 80): Promise<Com
     else if (sub === 'search') res = cmdProjectSearch(rest);
     else res = showHelp('project', columns);
   } else if (cmd === 'all') {
-    res = await cmdAllUpdate(args.slice(1));
+    const allArgs = args[0]?.toLowerCase() === 'update' ? args.slice(1) : args;
+    res = await cmdAllUpdate(allArgs);
   } else if (cmd === 'workspace') {
     res = await cmdWorkspace(args);
   } else if (cmd === 'template') {

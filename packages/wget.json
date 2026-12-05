@@ -30,7 +30,7 @@
   "update": {
     "termux": [
       "pkg update -y",
-      "pkg upgrade -y wget"
+      "pkg install -y wget"
     ],
     "linux": [
       "sudo apt-get update",

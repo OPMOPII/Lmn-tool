@@ -405,7 +405,8 @@ export function App() {
         prompt.type === 'history-undo-confirm' ||
         prompt.type === 'backup-restore-confirm'
       ) {
-        if (answer.toLowerCase() === 'y' || answer.toLowerCase() === 'yes') {
+        const lower = answer.toLowerCase();
+        if (lower === 'y' || lower === 'yes' || lower === '1') {
           const targetCmd =
             prompt.type === 'all-update-confirm'
               ? 'lmn all update -y'
@@ -462,9 +463,9 @@ export function App() {
 
       if (prompt.type === 'install-action' && prompt.pkgName) {
         const lower = answer.toLowerCase();
-        if (lower === 'i' || lower === 'info' || lower === 'information') {
+        if (lower === 'i' || lower === 'info' || lower === 'information' || lower === '3') {
           await executeCommand(`lmn install ${prompt.pkgName} --info`, false);
-        } else if (lower === 'y' || lower === 'yes') {
+        } else if (lower === 'y' || lower === 'yes' || lower === '1') {
           await executeCommand(`lmn install ${prompt.pkgName} -y`, false);
         } else {
           setEntries((prev) => [
@@ -484,7 +485,7 @@ export function App() {
 
       if (prompt.type === 'remove-confirm' && prompt.pkgName) {
         const lower = answer.toLowerCase();
-        if (lower === 'y' || lower === 'yes') {
+        if (lower === 'y' || lower === 'yes' || lower === '1') {
           await executeCommand(`lmn remove ${prompt.pkgName} -y`, false);
         } else {
           setEntries((prev) => [

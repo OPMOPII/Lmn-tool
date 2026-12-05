@@ -32,7 +32,7 @@
   "update": {
     "termux": [
       "pkg update -y",
-      "pkg upgrade -y rust"
+      "pkg install -y rust"
     ],
     "linux": [
       "rustup update"

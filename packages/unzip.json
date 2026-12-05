@@ -30,7 +30,7 @@
   "update": {
     "termux": [
       "pkg update -y",
-      "pkg upgrade -y unzip"
+      "pkg install -y unzip"
     ],
     "linux": [
       "sudo apt-get update",

@@ -31,7 +31,7 @@
   "update": {
     "termux": [
       "pkg update -y",
-      "pkg upgrade -y golang"
+      "pkg install -y golang"
     ],
     "linux": [
       "sudo apt-get update",

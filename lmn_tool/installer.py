@@ -163,7 +163,9 @@ def _find_binary(spec: dict[str, Any]) -> Optional[str]:
     extra_dirs = [
         Path.home() / ".local" / "bin",
         Path.home() / ".local" / "share" / "flutter" / "bin",
+        Path.home() / ".local" / "share" / "kotlin" / "kotlinc" / "bin",
         Path.home() / ".cargo" / "bin",
+        Path.home() / ".npm-global" / "bin",
         Path.home() / "bin",
     ]
     for bin_name in spec.get("binaries", [spec.get("binary", spec["name"])]):
@@ -267,6 +269,9 @@ def fetch_latest_version(spec: dict[str, Any], timeout: int = 4) -> Optional[str
                 return None
             data = _fetch_json(f"https://api.github.com/repos/{repo}/releases/latest", timeout=timeout)
             tag = str(data.get("tag_name") or "").strip().lstrip("v")
+            m = re.search(r"(\d+(?:[._]\d+){1,3})", tag)
+            if m:
+                return m.group(1).replace("_", ".")
             return tag or None
 
         if kind == "flutter_releases":
@@ -334,18 +339,45 @@ def _prepare_shell_step(step: str) -> str:
     return stripped
 
 
+def _build_exec_env() -> dict[str, str]:
+    env = os.environ.copy()
+    home = Path.home()
+    extra_bins = [
+        str(home / ".local" / "bin"),
+        str(home / ".local" / "share" / "flutter" / "bin"),
+        str(home / ".local" / "share" / "kotlin" / "kotlinc" / "bin"),
+        str(home / ".cargo" / "bin"),
+        str(home / ".npm-global" / "bin"),
+        str(home / "bin"),
+    ]
+    existing_path = env.get("PATH", "")
+    parts = [p for p in existing_path.split(os.pathsep) if p]
+    merged = extra_bins + [p for p in parts if p not in extra_bins]
+    env["PATH"] = os.pathsep.join(merged)
+    env.setdefault("DEBIAN_FRONTEND", "noninteractive")
+    if not env.get("npm_config_prefix") and not env.get("NPM_CONFIG_PREFIX") and not is_termux():
+        is_root = hasattr(os, "geteuid") and os.geteuid() == 0
+        if not is_root and not os.access("/usr/local", os.W_OK):
+            npm_global = home / ".npm-global"
+            npm_global.mkdir(parents=True, exist_ok=True)
+            env["npm_config_prefix"] = str(npm_global)
+            env["NPM_CONFIG_PREFIX"] = str(npm_global)
+    return env
+
+
 def _execute_steps(steps: list[str], action_label: str) -> bool:
     if not steps:
         warn(f"No automated commands defined for {action_label} on {_platform_key()}.")
         return False
 
     bash_bin = shutil.which("bash") or "/bin/sh"
+    exec_env = _build_exec_env()
     total = len(steps)
     for idx, raw_step in enumerate(steps, 1):
         cmd_str = _prepare_shell_step(raw_step)
         print(f"  [{idx}/{total}] {cmd_str}")
         try:
-            proc = subprocess.run([bash_bin, "-c", cmd_str], check=False)
+            proc = subprocess.run([bash_bin, "-c", cmd_str], env=exec_env, check=False)
         except OSError as exc:
             error(f"Step failed to launch: {exc}")
             return False
@@ -579,6 +611,12 @@ def install_package_by_name(pkg_name: str, *, auto_yes: bool = False) -> int:
             print(f"\nUpdating {display}...")
             if _execute_steps(_steps_for_action(spec, "update"), display):
                 _, new_ver, _ = inspect_package_status(spec)
+                if new_ver and new_ver == current_ver and compare_versions(new_ver, latest) == -1:
+                    warn(
+                        f"{display} remained at {new_ver} (system repository may not provide {latest} yet)."
+                    )
+                    return 0
+                record_event("tool_update", f"{display} {current_ver} -> {new_ver or latest}")
                 print(paint("✓", "32;1") + f" Updated successfully ({new_ver or latest})")
                 return 0
             error(f"Update for {display} did not complete.")

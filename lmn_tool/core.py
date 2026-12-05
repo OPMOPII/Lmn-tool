@@ -19,6 +19,7 @@ import urllib.error
 import urllib.parse
 import urllib.request
 import zipfile
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from typing import Optional
 
@@ -688,15 +689,30 @@ def cmd_all_update(args: argparse.Namespace) -> int:
 
     print("\nChecking installed developer tools...")
     registry = load_packages()
-    outdated: list[tuple[dict[str, object], str, str]] = []
-    checked_count = 0
-
+    installed_specs: list[tuple[dict[str, object], str]] = []
     for spec in registry.values():
         installed, current_ver, _ = inspect_package_status(spec)
-        if not installed:
-            continue
-        checked_count += 1
-        latest = fetch_latest_version(spec, timeout=2)
+        if installed:
+            installed_specs.append((spec, current_ver))
+
+    checked_count = len(installed_specs)
+    latest_results: dict[str, Optional[str]] = {}
+    if installed_specs:
+        with ThreadPoolExecutor(max_workers=min(8, checked_count)) as pool:
+            futures = {
+                str(spec["name"]): pool.submit(fetch_latest_version, spec, 3)  # type: ignore[arg-type]
+                for spec, _ in installed_specs
+            }
+            for pkg_name, fut in futures.items():
+                try:
+                    latest_results[pkg_name] = fut.result()
+                except Exception:
+                    latest_results[pkg_name] = None
+
+    outdated: list[tuple[dict[str, object], str, str]] = []
+    for spec, current_ver in installed_specs:
+        pkg_name = str(spec["name"])
+        latest = latest_results.get(pkg_name)
         if latest and current_ver and compare_versions(current_ver, latest) == -1:
             outdated.append((spec, current_ver, latest))
             print(f"  ↑ {spec['display_name']:<14}: {current_ver} -> {latest} (update available)")
@@ -720,13 +736,23 @@ def cmd_all_update(args: argparse.Namespace) -> int:
         rc = cmd_update(argparse.Namespace(check=False))
         if rc != 0:
             exit_code = rc
+        else:
+            registry = load_packages()
 
     for spec, old_ver, new_ver in outdated:
-        display = str(spec["display_name"])
+        pkg_key = str(spec["name"])
+        active_spec = registry.get(pkg_key, spec)
+        display = str(active_spec["display_name"])
         print(f"\nUpdating {display} ({old_ver} -> {new_ver})...")
-        if _execute_steps(_steps_for_action(spec, "update"), display):  # type: ignore[arg-type]
-            ok(f"Updated {display}.")
-            record_event("tool_update", f"{display} {old_ver} -> {new_ver}")
+        if _execute_steps(_steps_for_action(active_spec, "update"), display):  # type: ignore[arg-type]
+            _, actual_ver, _ = inspect_package_status(active_spec)  # type: ignore[arg-type]
+            if actual_ver and actual_ver == old_ver and compare_versions(actual_ver, new_ver) == -1:
+                warn(
+                    f"{display} stayed at {actual_ver} (system repository may not include {new_ver} yet)."
+                )
+            else:
+                ok(f"Updated {display} ({old_ver} -> {actual_ver or new_ver}).")
+                record_event("tool_update", f"{display} {old_ver} -> {actual_ver or new_ver}")
         else:
             warn(f"Could not finish updating {display}.")
             exit_code = 1

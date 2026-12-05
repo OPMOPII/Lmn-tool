@@ -32,7 +32,7 @@
   "update": {
     "termux": [
       "pkg update -y",
-      "pkg upgrade -y openjdk-17"
+      "pkg install -y openjdk-17"
     ],
     "linux": [
       "sudo apt-get update",

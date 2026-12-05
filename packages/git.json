@@ -32,7 +32,7 @@
   "update": {
     "termux": [
       "pkg update -y",
-      "pkg upgrade -y git"
+      "pkg install -y git"
     ],
     "linux": [
       "sudo apt-get update",

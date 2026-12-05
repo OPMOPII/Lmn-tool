@@ -33,7 +33,7 @@
   "update": {
     "termux": [
       "pkg update -y",
-      "pkg upgrade -y cmake"
+      "pkg install -y cmake"
     ],
     "linux": [
       "sudo apt-get update",

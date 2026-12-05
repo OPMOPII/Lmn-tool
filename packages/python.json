@@ -36,7 +36,7 @@
   "update": {
     "termux": [
       "pkg update -y",
-      "pkg upgrade -y python"
+      "pkg install -y python"
     ],
     "linux": [
       "sudo apt-get update",

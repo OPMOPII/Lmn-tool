@@ -31,7 +31,7 @@
   "update": {
     "termux": [
       "pkg update -y",
-      "pkg upgrade -y curl"
+      "pkg install -y curl"
     ],
     "linux": [
       "sudo apt-get update",

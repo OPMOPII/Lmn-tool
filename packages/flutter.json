@@ -26,12 +26,12 @@
   "install": {
     "termux": [
       "mkdir -p \"$HOME/.local/share\" \"$HOME/.local/bin\"",
-      "git clone --depth 1 -b stable https://github.com/flutter/flutter.git \"$HOME/.local/share/flutter\"",
+      "if [ -d \"$HOME/.local/share/flutter/.git\" ]; then git -C \"$HOME/.local/share/flutter\" pull --ff-only; else rm -rf \"$HOME/.local/share/flutter\" && git clone --depth 1 -b stable https://github.com/flutter/flutter.git \"$HOME/.local/share/flutter\"; fi",
       "ln -sf \"$HOME/.local/share/flutter/bin/flutter\" \"$HOME/.local/bin/flutter\""
     ],
     "linux": [
       "mkdir -p \"$HOME/.local/share\" \"$HOME/.local/bin\"",
-      "git clone --depth 1 -b stable https://github.com/flutter/flutter.git \"$HOME/.local/share/flutter\"",
+      "if [ -d \"$HOME/.local/share/flutter/.git\" ]; then git -C \"$HOME/.local/share/flutter\" pull --ff-only; else rm -rf \"$HOME/.local/share/flutter\" && git clone --depth 1 -b stable https://github.com/flutter/flutter.git \"$HOME/.local/share/flutter\"; fi",
       "ln -sf \"$HOME/.local/share/flutter/bin/flutter\" \"$HOME/.local/bin/flutter\""
     ],
     "notes": "On Termux, Flutter desktop/ARM64 builds may require proot-distro Ubuntu for full Android SDK toolchain support."

@@ -27,7 +27,7 @@
     ],
     "linux": [
       "mkdir -p \"$HOME/.local/share/kotlin\" \"$HOME/.local/bin\"",
-      "curl -fsSL https://github.com/JetBrains/kotlin/releases/download/v2.1.10/kotlin-compiler-2.1.10.zip -o /tmp/kotlin.zip",
+      "KOTLIN_VER=$(curl -fsSL https://api.github.com/repos/JetBrains/kotlin/releases/latest 2>/dev/null | sed -n 's/.*\"tag_name\": *\"v\\([^\"]*\\)\".*/\\1/p' | head -n1); KOTLIN_VER=${KOTLIN_VER:-2.1.10}; curl -fsSL \"https://github.com/JetBrains/kotlin/releases/download/v${KOTLIN_VER}/kotlin-compiler-${KOTLIN_VER}.zip\" -o /tmp/kotlin.zip",
       "unzip -q -o /tmp/kotlin.zip -d \"$HOME/.local/share/kotlin\"",
       "ln -sf \"$HOME/.local/share/kotlin/kotlinc/bin/kotlinc\" \"$HOME/.local/bin/kotlinc\"",
       "rm -f /tmp/kotlin.zip"
@@ -36,10 +36,14 @@
   "update": {
     "termux": [
       "pkg update -y",
-      "pkg upgrade -y kotlin"
+      "pkg install -y kotlin"
     ],
     "linux": [
-      "echo 'Update Kotlin via your SDK manager or re-run lmn install kotlin.'"
+      "mkdir -p \"$HOME/.local/share/kotlin\" \"$HOME/.local/bin\"",
+      "KOTLIN_VER=$(curl -fsSL https://api.github.com/repos/JetBrains/kotlin/releases/latest 2>/dev/null | sed -n 's/.*\"tag_name\": *\"v\\([^\"]*\\)\".*/\\1/p' | head -n1); KOTLIN_VER=${KOTLIN_VER:-2.1.10}; curl -fsSL \"https://github.com/JetBrains/kotlin/releases/download/v${KOTLIN_VER}/kotlin-compiler-${KOTLIN_VER}.zip\" -o /tmp/kotlin.zip",
+      "unzip -q -o /tmp/kotlin.zip -d \"$HOME/.local/share/kotlin\"",
+      "ln -sf \"$HOME/.local/share/kotlin/kotlinc/bin/kotlinc\" \"$HOME/.local/bin/kotlinc\"",
+      "rm -f /tmp/kotlin.zip"
     ]
   },
   "remove": {

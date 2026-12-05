@@ -32,7 +32,7 @@
   "update": {
     "termux": [
       "pkg update -y",
-      "pkg upgrade -y nodejs-lts"
+      "pkg install -y nodejs-lts"
     ],
     "linux": [
       "sudo apt-get update",

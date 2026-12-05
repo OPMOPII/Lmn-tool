@@ -30,7 +30,7 @@
   "update": {
     "termux": [
       "pkg update -y",
-      "pkg upgrade -y make"
+      "pkg install -y make"
     ],
     "linux": [
       "sudo apt-get update",
