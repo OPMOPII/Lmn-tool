@@ -101,6 +101,13 @@ class LmnCliTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             read_embedded_version("print('no version')")
 
+    def test_v1_updater_compatibility(self) -> None:
+        source = (REPO_ROOT / "lmn").read_text(encoding="utf-8")
+        compile(source, "lmn", "exec")
+        self.assertEqual(read_embedded_version(source), VERSION)
+        self.assertIn('APP_NAME = "Lmn Tool"', source)
+        self.assertIn("def main(", source)
+
     def test_self_test_passes(self) -> None:
         code, out = self._run("self-test")
         self.assertEqual(code, 0)

@@ -513,10 +513,15 @@ def cmd_self_test(_args: argparse.Namespace) -> int:
             assert data.get("version") == VERSION, f"{data.get('version')} != {VERSION}"
             entry = repo_root / "lmn"
             if entry.is_file():
-                digest = hashlib.sha256(entry.read_bytes()).hexdigest()
+                raw_bytes = entry.read_bytes()
+                src = raw_bytes.decode("utf-8")
+                digest = hashlib.sha256(raw_bytes).hexdigest()
                 assert data.get("sha256") == digest, "lmn sha256 mismatch in version.json"
+                assert 'APP_NAME = "Lmn Tool"' in src and "def main(" in src, (
+                    "lmn missing v1.x updater compatibility markers"
+                )
 
-    check("Local version.json consistency", _test_manifest_sync)
+    check("Local version.json & v1.x updater compatibility", _test_manifest_sync)
 
     _ = CACHE_DIR, NOTES_FILE
     print(f"\nSelf-test summary: {passed} passed, {failed} failed.")

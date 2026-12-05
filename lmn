@@ -3,33 +3,143 @@
 
 from __future__ import annotations
 
+import hashlib
+import json
 import os
+import re
 import sys
+import tempfile
+import urllib.error
+import urllib.parse
+import urllib.request
 from pathlib import Path
+from typing import Optional, Sequence
 
 VERSION = "2.0.0"
 APP_NAME = "Lmn Tool"
+UPDATE_REPO = "OPMOPII/Lmn-tool"
+UPDATE_BRANCH = "main"
+INSTALL_SHARE_DIR = Path.home() / ".local" / "share" / "lmn-tool"
 
 
-def _bootstrap_path() -> None:
-    """Ensure the sibling or installed lmn_tool package is importable."""
+def _find_package_root() -> Optional[Path]:
+    """Locate the directory containing the lmn_tool package."""
     here = Path(__file__).resolve().parent
     candidates = [
         here,
-        Path.home() / ".local" / "share" / "lmn-tool",
-        Path(os.environ.get("LMN_HOME", "")) if os.environ.get("LMN_HOME") else None,
+        INSTALL_SHARE_DIR,
+        Path(os.environ["LMN_HOME"]) if os.environ.get("LMN_HOME") else None,
     ]
     for candidate in candidates:
         if candidate and (candidate / "lmn_tool" / "__init__.py").is_file():
-            text = str(candidate)
-            if text not in sys.path:
-                sys.path.insert(0, text)
-            return
+            return candidate
+    return None
 
 
-_bootstrap_path()
+def _is_safe_relpath(rel_path: str) -> bool:
+    if not rel_path or rel_path.startswith("/") or "\\" in rel_path:
+        return False
+    parts = Path(rel_path).parts
+    return bool(parts) and all(p not in {"", ".", ".."} for p in parts)
 
-from lmn_tool.cli import main  # noqa: E402
+
+def _fetch_raw(rel_path: str) -> bytes:
+    if not _is_safe_relpath(rel_path):
+        raise ValueError(f"Unsafe path: {rel_path}")
+    url = f"https://raw.githubusercontent.com/{UPDATE_REPO}/{UPDATE_BRANCH}/{rel_path}"
+    req = urllib.request.Request(
+        url,
+        headers={"User-Agent": f"lmn-tool/{VERSION}", "Cache-Control": "no-cache"},
+    )
+    with urllib.request.urlopen(req, timeout=20) as resp:
+        parsed = urllib.parse.urlparse(resp.geturl())
+        if parsed.scheme != "https" or parsed.hostname != "raw.githubusercontent.com":
+            raise ValueError("Redirected to untrusted host.")
+        return resp.read(1_000_001)
+
+
+def _bootstrap_package() -> Path:
+    """Download and verify lmn_tool modules when upgrading from single-file v1.x."""
+    print(f"[*] Finishing Lmn Tool v{VERSION} setup (downloading modules from GitHub)...")
+    manifest = json.loads(_fetch_raw("version.json").decode("utf-8"))
+    files = manifest.get("files")
+    if not isinstance(files, dict):
+        raise ValueError("Remote version.json does not list package modules.")
+
+    staged: dict[str, bytes] = {}
+    for rel_path, expected_sha in files.items():
+        if not str(rel_path).startswith("lmn_tool/") or not str(rel_path).endswith(".py"):
+            continue
+        sha_str = str(expected_sha).lower()
+        if not _is_safe_relpath(str(rel_path)) or not re.fullmatch(r"[0-9a-f]{64}", sha_str):
+            raise ValueError(f"Invalid manifest entry: {rel_path}")
+        payload = _fetch_raw(str(rel_path))
+        if hashlib.sha256(payload).hexdigest() != sha_str:
+            raise ValueError(f"SHA-256 verification failed for {rel_path}")
+        compile(payload.decode("utf-8"), str(rel_path), "exec")
+        staged[str(rel_path)] = payload
+
+    if "lmn_tool/__init__.py" not in staged:
+        raise ValueError("Incomplete lmn_tool package in release manifest.")
+
+    INSTALL_SHARE_DIR.mkdir(parents=True, exist_ok=True)
+    with tempfile.TemporaryDirectory(prefix="lmn-boot-") as _tmp:
+        for rel_path, payload in staged.items():
+            dest = INSTALL_SHARE_DIR / rel_path
+            dest.parent.mkdir(parents=True, exist_ok=True)
+            fd, tmp_name = tempfile.mkstemp(prefix=".lmn-mod-", dir=str(dest.parent))
+            tmp_path = Path(tmp_name)
+            try:
+                with os.fdopen(fd, "wb") as fh:
+                    fh.write(payload)
+                    fh.flush()
+                    os.fsync(fh.fileno())
+                os.replace(tmp_path, dest)
+            except Exception:
+                tmp_path.unlink(missing_ok=True)
+                raise
+
+    print(f"[OK] Modules installed to {INSTALL_SHARE_DIR / 'lmn_tool'}")
+    return INSTALL_SHARE_DIR
+
+
+def _ensure_package_ready() -> Path:
+    root = _find_package_root()
+    if root is not None:
+        init_text = (root / "lmn_tool" / "__init__.py").read_text(encoding="utf-8", errors="replace")
+        if f'VERSION = "{VERSION}"' in init_text:
+            return root
+        # If running from ~/.local/share/lmn-tool or ~/bin after v1.x -> v2.0.0 upgrade, sync modules
+        if root == INSTALL_SHARE_DIR or not (Path(__file__).resolve().parent / "lmn_tool").is_dir():
+            return _bootstrap_package()
+        return root
+    return _bootstrap_package()
+
+
+def main(argv: Optional[Sequence[str]] = None) -> int:
+    args_list = list(sys.argv[1:] if argv is None else argv)
+    if args_list == ["version"] and _find_package_root() is None:
+        print(f"{APP_NAME} {VERSION}")
+        return 0
+
+    try:
+        pkg_root = _ensure_package_ready()
+    except (urllib.error.URLError, TimeoutError, OSError, ValueError, SyntaxError, json.JSONDecodeError) as exc:
+        print(f"[ERR] Could not initialize Lmn Tool modules: {exc}", file=sys.stderr)
+        print(
+            "Check your internet connection or reinstall with:\n"
+            "  curl -fsSL https://raw.githubusercontent.com/OPMOPII/Lmn-tool/main/install.sh | bash",
+            file=sys.stderr,
+        )
+        return 1
+
+    root_str = str(pkg_root)
+    if root_str not in sys.path:
+        sys.path.insert(0, root_str)
+
+    from lmn_tool.cli import main as cli_main
+
+    return int(cli_main(args_list))
 
 
 if __name__ == "__main__":

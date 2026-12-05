@@ -1,14 +1,14 @@
 {
   "version": "2.0.0",
   "script": "lmn",
-  "sha256": "c1cc5826b08789bcf2a6d8b08fe1b5809b4c11e44685fa9da9c7a2af2d4f32e5",
+  "sha256": "b248259c23cc208a81733a699dd7950862605e3ab4590d28030ebe04fe6c4a54",
   "files": {
-    "lmn": "c1cc5826b08789bcf2a6d8b08fe1b5809b4c11e44685fa9da9c7a2af2d4f32e5",
+    "lmn": "b248259c23cc208a81733a699dd7950862605e3ab4590d28030ebe04fe6c4a54",
     "lmn_tool/__init__.py": "c6f5c7256293d5a5fd3eb394ca5f7492e0f78e97e2b5a0abfff13e3f8f272329",
     "lmn_tool/ai.py": "639965be034e7368fea9e2f79959bade2c9637c98c904691dabb0f3c22481ff9",
     "lmn_tool/android.py": "a1fcb7e900eb0b45dbb89fe2b104e7a2e9594ed50d00e554d640f28381e4ccd1",
     "lmn_tool/cli.py": "339169091e358b0ee75b1429a3d438851f8ae409629faddb552f08c71db694e2",
-    "lmn_tool/core.py": "fc08285b6bb071565ab58d57159758aa1b0d6df06e95d04b0dae6c7791ce54e0",
+    "lmn_tool/core.py": "e202389cb5d0c4fd375cfcf5329f8c63613099467a71fc7aa95d53d00a0e7dd6",
     "lmn_tool/github.py": "ed11d56cd2905dd06316a5ac20382898c4c0bf737779462dd550a36dde9eaace",
     "lmn_tool/legacy.py": "6cabfe2a7539ca7736c8d9033eed6d42c4c46d7e91eed1f8ddfa954e2cb548ee",
     "lmn_tool/package.py": "f8c5246afab53d9a80d8918c7f72d41b24679d287fe791b3e452c91515a62dda",
