@@ -1,57 +1,81 @@
 # Lmn Tool
 
-A single-file command-line toolbox for Termux and Linux, written in Python using only the standard library.
+A modular, lightweight command-line developer toolbox for **Termux** and **Linux**, built with Python's standard library (zero external dependencies).
 
-## Install on Termux
+## Quick Install (Termux & Linux)
 
 ```bash
-pkg install python git
+pkg install python git   # On Termux (or apt install python3 git on Debian/Ubuntu)
+curl -fsSL https://raw.githubusercontent.com/OPMOPII/Lmn-tool/main/install.sh | bash
+```
+
+Manual install:
+
+```bash
+git clone https://github.com/OPMOPII/Lmn-tool.git ~/.local/share/lmn-tool
 mkdir -p ~/bin
-# Place the downloaded `lmn` file in ~/bin/lmn
-chmod +x ~/bin/lmn
+ln -sf ~/.local/share/lmn-tool/lmn ~/bin/lmn
+chmod +x ~/.local/share/lmn-tool/lmn
 ```
 
-Make sure `~/bin` is in your `PATH` (for Bash, add `export PATH="$HOME/bin:$PATH"` to `~/.bashrc`).
-
-## Commands
+Make sure `~/bin` is in your `PATH`:
 
 ```bash
-lmn help
-lmn info
-lmn doctor
-lmn storage
-lmn memory
-lmn cpu
-lmn projects
-lmn create MyApp python
-lmn create MySite web
-lmn clean
-lmn git status
-lmn backup ~/Projects/MyApp
-lmn notes add "Remember this idea"
-lmn notes list
-lmn timer 30
-lmn random 1 100
-lmn size ~/Projects
-lmn tree ~/Projects
-lmn hash ~/file.zip
-lmn date
-lmn version
-lmn update --check
-lmn update
+export PATH="$HOME/bin:$PATH"
 ```
 
-`lmn clean` only removes Lmn Tool's own cache. It does not clear Android or Termux caches. Backups are written to `~/LmnBackups/` and notes are stored in `~/.local/share/lmn-tool/`.
+## Command Groups
 
-## Self-updates
+Run `lmn help` for all groups, or `lmn help <section>` (for example `lmn help android`, `lmn help ai`, `lmn help github`):
 
-The updater reads `version.json` and `lmn` from this public repository's `main` branch. It validates the SHA-256 hash, Python syntax, and embedded version before installing. It first makes a timestamped backup in `~/LmnBackups/` and then replaces the command atomically.
+- **Core (`core`)**: `help [section]`, `version`, `update [--check]`, `doctor`, `config [show|get|set|reset]`, `self-test`
+- **Project (`project`)**: `new [name...]`, `open <name>`, `list [path]` (`projects`), `rename <old> <new>`, `delete <name>`, `search <query>`
+- **GitHub (`github`)**: `clone <repo>`, `status`, `pull`, `push`, `sync`, `release <tag>`
+- **Android (`android`)**: `build [task]`, `apk [path]`, `sign <apk>`, `gradle [args...]`, `adb [args...]`
+- **AI (`ai`)**: `ask <prompt>`, `explain <file|text>`, `review <file>`, `fix <file|error>`, `commit [--apply]` *(requires `GEMINI_API_KEY`)*
+- **Package (`pkg` / `package`)**: `pkg install`, `pkg uninstall`, `pkg update`, `pkg search`, `pkg list`
+- **System (`system`)**: `info`, `cpu`, `ram` (`memory`), `storage [path]`, `battery`, `network`
+- **Utilities (`utils` — v1.x compatible)**: `create`, `clean`, `git`, `backup`, `notes`, `timer`, `random`, `size`, `tree`, `hash`, `date`
 
-To publish an update:
+## Interactive Project Wizard (`lmn new`)
 
-1. Edit `VERSION` near the top of `lmn` (for example, `1.1.0` to `1.2.0`).
-2. Commit and push the changed `lmn` file to `main`.
-3. The GitHub Actions workflow automatically regenerates `version.json` with the new version and SHA-256 hash.
-4. After the workflow finishes, users can run `lmn update`.
+```bash
+lmn new my app
+```
 
-The repository must remain **public** so Termux installations can download updates without storing a GitHub access token on the phone.
+The wizard guides you step-by-step through:
+1. **Project Type**: `Android`, `Website`, `Script`, `Library`, or `CLI Tool`
+2. **Language / Stack**: Tailored to the chosen type (e.g., `Kotlin`/`Java`/`Compose`/`XML` for Android, `HTML/CSS/JS`/`React`/`Next.js`/`Vite` for Website, `Python`/`Bash`/`Node.js`/`Go` for Script)
+3. **Package / Module Name**, **README**, **Git init**, **`src/` directory**, and **Runnable starter files**
+
+## Real Self-Updating (`lmn update`)
+
+- Reads `version.json` from `OPMOPII/Lmn-tool` (`main` branch).
+- Compares local vs. remote semantic version.
+- Downloads `lmn` and every module in `lmn_tool/`, validates SHA-256 hashes, Python syntax, and embedded `VERSION`.
+- Creates a timestamped ZIP backup in `~/LmnBackups/` before atomically replacing installed files.
+
+## Project Structure
+
+```text
+lmn                     # Executable CLI entrypoint
+lmn_tool/
+  __init__.py           # Version & repository constants
+  cli.py                # Grouped & backwards-compatible command router
+  core.py               # help, version, update, doctor, config, self-test
+  project.py            # Interactive `new` wizard & project management
+  github.py             # Git & GitHub workflow commands
+  android.py            # Gradle, APK, signing, and ADB helpers
+  ai.py                 # Gemini-powered terminal assistant commands
+  package.py            # Termux pkg / apt / pip / npm wrapper
+  system.py             # CPU, RAM, storage, battery, network diagnostics
+  legacy.py             # Preserved v1.x utilities (notes, backup, tree, hash, ...)
+  utils.py              # Shared paths, colors, config, and prompt helpers
+tests/test_lmn.py       # Unit test suite
+install.sh              # One-line Termux/Linux installer
+version.json            # Multi-file SHA-256 update manifest
+```
+
+## Web Terminal Workbench (AI Studio Preview)
+
+This repository also includes an interactive Node.js + React web terminal (`server.ts`, `src/`) mirroring the CLI commands, interactive `lmn new` wizard, and server-side Gemini AI integration (`npm run dev` on port `3000`).

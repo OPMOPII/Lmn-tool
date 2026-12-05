@@ -1,0 +1,523 @@
+"""Core commands: help, version, update, doctor, config, self-test."""
+
+from __future__ import annotations
+
+import argparse
+import ast
+import datetime as _dt
+import hashlib
+import json
+import os
+import re
+import shutil
+import stat
+import subprocess
+import sys
+import tempfile
+import urllib.error
+import urllib.parse
+import urllib.request
+import zipfile
+from pathlib import Path
+from typing import Optional
+
+from lmn_tool import (
+    APP_NAME,
+    MAX_UPDATE_FILE_SIZE,
+    UPDATE_BRANCH,
+    UPDATE_REPO,
+    UPDATE_TIMEOUT,
+    VERSION,
+)
+from lmn_tool.utils import (
+    BACKUPS_DIR,
+    CACHE_DIR,
+    CONFIG_FILE,
+    DEFAULT_CONFIG,
+    NOTES_FILE,
+    error,
+    human_bytes,
+    load_config,
+    ok,
+    paint,
+    run_command,
+    save_config,
+    show_banner,
+    title,
+    warn,
+)
+
+HELP_SECTIONS: dict[str, dict[str, object]] = {
+    "core": {
+        "label": "Core (أساسيات)",
+        "commands": [
+            ("help [section]", "Show grouped commands or a specific section"),
+            ("version", "Show Lmn Tool version"),
+            ("update [--check]", "Check and install full updates from GitHub"),
+            ("doctor", "Check installed Termux/Linux dev tools"),
+            ("config [show|get|set|reset]", "Inspect or update Lmn Tool configuration"),
+            ("self-test", "Run built-in verification & smoke tests"),
+        ],
+    },
+    "project": {
+        "label": "Project (مشاريع)",
+        "commands": [
+            ("new [name...]", "Interactive smart project scaffolding wizard"),
+            ("open <name>", "Show project path or open in $EDITOR"),
+            ("list [path]", "List projects in ~/Projects (alias: lmn projects)"),
+            ("rename <old> <new>", "Rename a project folder"),
+            ("delete <name> [-y]", "Delete a project folder safely"),
+            ("search <query>", "Search projects by name"),
+        ],
+    },
+    "github": {
+        "label": "GitHub (Git / GitHub)",
+        "commands": [
+            ("clone <repo> [dest]", "Clone URL or owner/repo shorthand"),
+            ("status", "Show concise Git status & branch summary"),
+            ("pull [remote] [branch]", "Pull latest commits"),
+            ("push [remote] [branch]", "Push commits to remote"),
+            ("sync", "Fetch --all --prune and pull --rebase"),
+            ("release <tag>", "Create Git tag / GitHub release (via gh)"),
+        ],
+    },
+    "android": {
+        "label": "Android (أندرويد)",
+        "commands": [
+            ("build [task]", "Build Android project (./gradlew assembleDebug)"),
+            ("apk [path]", "Locate built APK files and show sizes"),
+            ("sign <apk>", "Sign APK with apksigner or jarsigner"),
+            ("gradle <args...>", "Run ./gradlew or system gradle"),
+            ("adb <args...>", "Run adb (default: adb devices)"),
+        ],
+    },
+    "ai": {
+        "label": "AI (الذكاء الاصطناعي)",
+        "commands": [
+            ("ask <prompt...>", "Ask a coding or Termux question"),
+            ("explain <file|text>", "Explain code or a command"),
+            ("review <file>", "Review a file for bugs and improvements"),
+            ("fix <file|error>", "Suggest fixes for code or an error"),
+            ("commit [--apply]", "Generate commit message from staged git diff"),
+        ],
+    },
+    "package": {
+        "label": "Package (إدارة الحزم)",
+        "commands": [
+            ("pkg install <pkgs...>", "Install packages via pkg/apt/pip/npm"),
+            ("pkg uninstall <pkgs...>", "Remove packages"),
+            ("pkg update", "Update package manager indexes"),
+            ("pkg search <query>", "Search available packages"),
+            ("pkg list", "List installed packages"),
+        ],
+    },
+    "system": {
+        "label": "System (النظام)",
+        "commands": [
+            ("info", "Show platform, Python, Termux, and home info"),
+            ("cpu", "Show CPU architecture, cores, and model"),
+            ("ram", "Show memory usage (alias: lmn memory)"),
+            ("storage [path]", "Show disk usage"),
+            ("battery", "Show battery percentage & status"),
+            ("network", "Show local IP, DNS, and GitHub HTTPS check"),
+        ],
+    },
+    "utils": {
+        "label": "Utilities (أدوات سريعة - v1.x compatible)",
+        "commands": [
+            ("notes [add|list|search|clear]", "Manage local quick notes"),
+            ("backup <path>", "Create timestamped ZIP backup in ~/LmnBackups"),
+            ("tree [path] [--depth N]", "Display directory tree"),
+            ("size <path>", "Measure file or folder size"),
+            ("hash <path>", "Compute SHA-256 checksum"),
+            ("timer <seconds>", "Terminal countdown timer"),
+            ("random [min] [max]", "Generate random integer"),
+            ("date [--utc]", "Show local or UTC date/time"),
+            ("clean [-y]", "Clean Lmn Tool cache"),
+        ],
+    },
+}
+
+SECTION_ALIASES = {
+    "core": "core",
+    "basics": "core",
+    "project": "project",
+    "projects": "project",
+    "github": "github",
+    "git": "github",
+    "android": "android",
+    "ai": "ai",
+    "package": "package",
+    "packages": "package",
+    "pkg": "package",
+    "system": "system",
+    "sys": "system",
+    "utils": "utils",
+    "util": "utils",
+}
+
+
+def print_help(section: Optional[str] = None) -> int:
+    if section:
+        key = SECTION_ALIASES.get(section.lower())
+        if not key or key not in HELP_SECTIONS:
+            error(f"Unknown help section: '{section}'.")
+            print("Available sections: " + ", ".join(HELP_SECTIONS.keys()))
+            return 2
+        info = HELP_SECTIONS[key]
+        title(str(info["label"]))
+        for usage, desc in info["commands"]:  # type: ignore[attr-defined]
+            print(f"  {paint(usage.ljust(30), '32;1')} {desc}")
+        print(f"\nTip: Run {paint('lmn help', '36')} to view all groups.")
+        return 0
+
+    show_banner()
+    print("\nUsage: lmn <command> [options]  |  lmn <group> <command> [options]")
+    print("Filter by group: lmn help <core|project|github|android|ai|package|system|utils>")
+
+    for key, info in HELP_SECTIONS.items():
+        title(f"{info['label']}  [{key}]")
+        for usage, desc in info["commands"]:  # type: ignore[attr-defined]
+            print(f"  {paint(usage.ljust(30), '32;1')} {desc}")
+
+    print("\nExamples:")
+    print("  lmn new my app")
+    print("  lmn help android")
+    print("  lmn github status")
+    print("  lmn ai commit")
+    print("  lmn update --check")
+    return 0
+
+
+def cmd_help(args: argparse.Namespace) -> int:
+    section = getattr(args, "section", None)
+    return print_help(section)
+
+
+def cmd_version(_args: argparse.Namespace) -> int:
+    print(f"{APP_NAME} {VERSION}")
+    return 0
+
+
+def cmd_doctor(_args: argparse.Namespace) -> int:
+    title("Environment check")
+    checks = {
+        "python": [sys.executable, "--version"],
+        "git": ["git", "--version"],
+        "node": ["node", "--version"],
+        "npm": ["npm", "--version"],
+        "java": ["java", "-version"],
+        "javac": ["javac", "-version"],
+        "gradle": ["gradle", "--version"],
+        "clang": ["clang", "--version"],
+        "cmake": ["cmake", "--version"],
+        "make": ["make", "--version"],
+        "curl": ["curl", "--version"],
+        "wget": ["wget", "--version"],
+        "zip": ["zip", "-v"],
+        "unzip": ["unzip", "-v"],
+        "adb": ["adb", "version"],
+        "pkg": ["pkg", "--version"],
+        "gh": ["gh", "--version"],
+    }
+    found = 0
+    for name, command in checks.items():
+        path = sys.executable if name == "python" else shutil.which(command[0])
+        if not path:
+            print(f"{paint('MISSING', '31')}  {name}")
+            continue
+        found += 1
+        try:
+            result = run_command(command, timeout=5)
+            first_line = (result.stdout or "").strip().splitlines()
+            detail = first_line[0][:65] if first_line else "Installed"
+        except (OSError, subprocess.TimeoutExpired):
+            detail = "Installed (version check unavailable)"
+        print(f"{paint('FOUND', '32')}    {name:<8} {detail}")
+    print(f"\nDetected {found} of {len(checks)} tools.")
+    return 0
+
+
+def cmd_config(args: argparse.Namespace) -> int:
+    action = getattr(args, "action", None) or "show"
+    key = getattr(args, "key", None)
+    value = getattr(args, "value", None)
+    cfg = load_config()
+
+    if action == "show":
+        title(f"Configuration ({CONFIG_FILE})")
+        for k, v in cfg.items():
+            print(f"{k:<16}: {v}")
+        return 0
+    if action == "get":
+        if not key:
+            error("Usage: lmn config get KEY")
+            return 2
+        if key not in cfg:
+            error(f"Unknown config key: {key}")
+            return 2
+        print(cfg[key])
+        return 0
+    if action == "set":
+        if not key or value is None:
+            error("Usage: lmn config set KEY VALUE")
+            return 2
+        if key == "color":
+            cfg[key] = value.lower() in {"1", "true", "yes", "on"}
+        else:
+            cfg[key] = value
+        save_config(cfg)
+        ok(f"Updated config: {key} = {cfg[key]}")
+        return 0
+    if action == "reset":
+        save_config(dict(DEFAULT_CONFIG))
+        ok("Configuration reset to defaults.")
+        return 0
+
+    error("Unknown config action. Use show, get, set, or reset.")
+    return 2
+
+
+def version_tuple(value: str) -> tuple[int, ...]:
+    if not re.fullmatch(r"\d+(?:\.\d+){1,3}", value):
+        raise ValueError("Version must contain two to four numeric components.")
+    return tuple(int(part) for part in value.split("."))
+
+
+def _is_safe_relpath(rel_path: str) -> bool:
+    if not rel_path or rel_path.startswith("/") or "\\" in rel_path:
+        return False
+    parts = Path(rel_path).parts
+    return bool(parts) and all(p not in {"", ".", ".."} for p in parts)
+
+
+def fetch_update_bytes(rel_path: str, max_bytes: int = MAX_UPDATE_FILE_SIZE) -> bytes:
+    """Fetch a repository file safely from GitHub raw content."""
+    if not _is_safe_relpath(rel_path):
+        raise ValueError(f"Unsafe update file path: {rel_path}")
+    url = f"https://raw.githubusercontent.com/{UPDATE_REPO}/{UPDATE_BRANCH}/{rel_path}"
+    request = urllib.request.Request(
+        url,
+        headers={
+            "User-Agent": f"lmn-tool/{VERSION}",
+            "Accept": "text/plain, application/json",
+            "Cache-Control": "no-cache",
+        },
+    )
+    with urllib.request.urlopen(request, timeout=UPDATE_TIMEOUT) as response:
+        final_url = urllib.parse.urlparse(response.geturl())
+        if final_url.scheme != "https" or final_url.hostname != "raw.githubusercontent.com":
+            raise ValueError("Update server redirected to an untrusted host.")
+        data = response.read(max_bytes + 1)
+    if len(data) > max_bytes:
+        raise ValueError(f"Remote {rel_path} exceeds maximum allowed size.")
+    return data
+
+
+def read_embedded_version(source: str) -> str:
+    """Parse VERSION without executing the downloaded program."""
+    tree = ast.parse(source, filename="downloaded-lmn")
+    for node in tree.body:
+        if isinstance(node, ast.Assign):
+            if any(isinstance(t, ast.Name) and t.id == "VERSION" for t in node.targets):
+                if isinstance(node.value, ast.Constant) and isinstance(node.value.value, str):
+                    return node.value.value
+        elif isinstance(node, ast.AnnAssign) and isinstance(node.target, ast.Name) and node.target.id == "VERSION":
+            if isinstance(node.value, ast.Constant) and isinstance(node.value.value, str):
+                return node.value.value
+    raise ValueError("Downloaded file does not declare a valid VERSION.")
+
+
+def _create_update_backup(install_dir: Path, entry_path: Path) -> Path:
+    BACKUPS_DIR.mkdir(parents=True, exist_ok=True)
+    stamp = _dt.datetime.now().strftime("%Y%m%d_%H%M%S")
+    backup_zip = BACKUPS_DIR / f"lmn_v{VERSION}_{stamp}.zip"
+    with zipfile.ZipFile(backup_zip, "w", compression=zipfile.ZIP_DEFLATED, compresslevel=6) as zf:
+        if entry_path.is_file():
+            zf.write(entry_path, arcname=entry_path.name)
+        pkg_dir = install_dir / "lmn_tool"
+        if pkg_dir.is_dir():
+            for file in pkg_dir.rglob("*.py"):
+                zf.write(file, arcname=str(file.relative_to(install_dir)))
+    return backup_zip
+
+
+def cmd_update(args: argparse.Namespace) -> int:
+    title("Lmn Tool updater")
+    print(f"Installed version : {VERSION}")
+    print(f"Update repository : {UPDATE_REPO} ({UPDATE_BRANCH})")
+    print("Checking GitHub...")
+
+    try:
+        manifest_bytes = fetch_update_bytes("version.json", max_bytes=64_000)
+        manifest = json.loads(manifest_bytes.decode("utf-8"))
+        if not isinstance(manifest, dict):
+            raise ValueError("The update manifest must be a JSON object.")
+        latest_version = str(manifest.get("version", "")).strip()
+        latest_tuple = version_tuple(latest_version)
+        if manifest.get("script") != "lmn":
+            raise ValueError("The update manifest points to an unexpected entrypoint.")
+        expected_hash = str(manifest.get("sha256", "")).lower()
+        if not re.fullmatch(r"[0-9a-f]{64}", expected_hash):
+            raise ValueError("The update manifest has an invalid SHA-256 hash.")
+
+        raw_files = manifest.get("files")
+        files_to_verify: dict[str, str] = {"lmn": expected_hash}
+        if isinstance(raw_files, dict):
+            for rel, sha in raw_files.items():
+                rel_str = str(rel)
+                sha_str = str(sha).lower()
+                if not _is_safe_relpath(rel_str) or not re.fullmatch(r"[0-9a-f]{64}", sha_str):
+                    raise ValueError(f"Invalid manifest entry for '{rel_str}'.")
+                files_to_verify[rel_str] = sha_str
+    except urllib.error.HTTPError as exc:
+        if exc.code == 404:
+            error("Update manifest not found on GitHub main branch.")
+        else:
+            error(f"GitHub returned HTTP {exc.code} while checking updates.")
+        return 1
+    except (urllib.error.URLError, TimeoutError, OSError, UnicodeError, json.JSONDecodeError, ValueError) as exc:
+        error(f"Could not check for updates: {exc}")
+        return 1
+
+    print(f"Latest version    : {latest_version}")
+    current_tuple = version_tuple(VERSION)
+
+    if latest_tuple == current_tuple:
+        ok("Lmn Tool is already up to date.")
+        return 0
+    if latest_tuple < current_tuple:
+        warn("Remote version is older than the local version. Nothing was changed.")
+        return 0
+    if getattr(args, "check", False):
+        ok(f"Update available: {VERSION} -> {latest_version} ({len(files_to_verify)} file(s))")
+        print("Run 'lmn update' to download, verify, backup, and install.")
+        return 0
+
+    print(f"Downloading & verifying {len(files_to_verify)} file(s)...")
+    staged: dict[str, bytes] = {}
+    try:
+        for rel_path, expected_sha in files_to_verify.items():
+            payload = fetch_update_bytes(rel_path)
+            actual_sha = hashlib.sha256(payload).hexdigest()
+            if actual_sha != expected_sha:
+                raise ValueError(f"SHA-256 mismatch on '{rel_path}'; update aborted.")
+            if rel_path == "lmn" or rel_path.endswith(".py"):
+                source = payload.decode("utf-8")
+                compile(source, rel_path, "exec")
+                if rel_path in {"lmn", "lmn_tool/__init__.py"}:
+                    embedded = read_embedded_version(source)
+                    if embedded != latest_version:
+                        raise ValueError(f"Version mismatch in '{rel_path}' ({embedded} != {latest_version}).")
+            staged[rel_path] = payload
+    except (urllib.error.HTTPError, urllib.error.URLError, TimeoutError, OSError, UnicodeError, SyntaxError, ValueError) as exc:
+        error(f"Update verification failed (existing installation untouched): {exc}")
+        return 1
+
+    entry_path = Path(sys.argv[0]).resolve()
+    if not entry_path.is_file() or entry_path.name != "lmn":
+        entry_path = Path(__file__).resolve().parent.parent / "lmn"
+
+    # Determine where the lmn_tool package lives (sibling of lmn or ~/.local/share/lmn-tool)
+    pkg_root = Path(__file__).resolve().parent.parent
+    if not entry_path.is_file():
+        error(f"Cannot locate installed lmn executable: {entry_path}")
+        return 1
+
+    try:
+        backup_zip = _create_update_backup(pkg_root, entry_path)
+        original_mode = stat.S_IMODE(entry_path.stat().st_mode)
+
+        with tempfile.TemporaryDirectory(prefix="lmn-stage-") as stage_dir:
+            stage_root = Path(stage_dir)
+            for rel_path, payload in staged.items():
+                dest_dir = entry_path.parent if rel_path == "lmn" else pkg_root
+                target = dest_dir / rel_path if rel_path != "lmn" else entry_path
+                target.parent.mkdir(parents=True, exist_ok=True)
+                fd, tmp_name = tempfile.mkstemp(prefix=".lmn-upd-", dir=str(target.parent))
+                tmp_path = Path(tmp_name)
+                try:
+                    with os.fdopen(fd, "wb") as fh:
+                        fh.write(payload)
+                        fh.flush()
+                        os.fsync(fh.fileno())
+                    if rel_path == "lmn":
+                        os.chmod(tmp_path, original_mode | stat.S_IXUSR)
+                    os.replace(tmp_path, target)
+                except Exception:
+                    tmp_path.unlink(missing_ok=True)
+                    raise
+            _ = stage_root
+
+        ok(f"Updated successfully: {VERSION} -> {latest_version}")
+        print(f"Backup saved to: {backup_zip}")
+        print("Run 'lmn version' to verify the new version.")
+        return 0
+    except OSError as exc:
+        error(f"Could not install update: {exc}")
+        return 1
+
+
+def cmd_self_test(_args: argparse.Namespace) -> int:
+    title("Lmn Tool self-test")
+    passed = 0
+    failed = 0
+
+    def check(label: str, fn) -> None:
+        nonlocal passed, failed
+        try:
+            fn()
+            ok(label)
+            passed += 1
+        except Exception as exc:  # noqa: BLE001
+            error(f"{label}: {exc}")
+            failed += 1
+
+    check("Version format is semantic", lambda: version_tuple(VERSION))
+    check("Human bytes formatting", lambda: (_ for _ in ()).throw(AssertionError("bad")) if human_bytes(1024) != "1.0 KB" else None)
+    check("All help sections populated", lambda: (_ for _ in ()).throw(AssertionError("missing")) if len(HELP_SECTIONS) < 7 else None)
+
+    def _test_config_roundtrip() -> None:
+        cfg = load_config()
+        assert "projects_dir" in cfg and "ai_model" in cfg
+
+    check("Configuration loader", _test_config_roundtrip)
+
+    def _test_temp_workspace() -> None:
+        from lmn_tool.project import scaffold_project
+
+        with tempfile.TemporaryDirectory(prefix="lmn-selftest-") as tmp:
+            root = Path(tmp)
+            target = scaffold_project(
+                name="SampleApp",
+                root=root,
+                project_type="Script",
+                language="Python",
+                package_name="sample_app",
+                with_readme=True,
+                with_git=False,
+                with_src=True,
+                runnable=True,
+            )
+            assert (target / "README.md").is_file()
+            assert (target / "src" / "main.py").is_file()
+            compile((target / "src" / "main.py").read_text(encoding="utf-8"), "main.py", "exec")
+
+    check("Project scaffolding generator", _test_temp_workspace)
+
+    def _test_manifest_sync() -> None:
+        repo_root = Path(__file__).resolve().parent.parent
+        manifest_path = repo_root / "version.json"
+        if manifest_path.is_file():
+            data = json.loads(manifest_path.read_text(encoding="utf-8"))
+            assert data.get("version") == VERSION, f"{data.get('version')} != {VERSION}"
+            entry = repo_root / "lmn"
+            if entry.is_file():
+                digest = hashlib.sha256(entry.read_bytes()).hexdigest()
+                assert data.get("sha256") == digest, "lmn sha256 mismatch in version.json"
+
+    check("Local version.json consistency", _test_manifest_sync)
+
+    _ = CACHE_DIR, NOTES_FILE
+    print(f"\nSelf-test summary: {passed} passed, {failed} failed.")
+    return 0 if failed == 0 else 1

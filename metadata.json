@@ -1,0 +1,8 @@
+{
+  "name": "Lmn Tool",
+  "description": "Organized Termux & Linux developer CLI toolbox with interactive project scaffolding, self-updating, and AI assistance.",
+  "requestFramePermissions": [],
+  "majorCapabilities": [
+    "MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"
+  ]
+}

@@ -1,0 +1,2179 @@
+import crypto from 'node:crypto';
+import { execFile } from 'node:child_process';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { promisify } from 'node:util';
+import zlib from 'node:zlib';
+import { generateAiText } from './geminiService.ts';
+
+const execFileAsync = promisify(execFile);
+
+export const VERSION = '2.0.0';
+export const APP_NAME = 'Lmn Tool';
+export const UPDATE_REPO = 'OPMOPII/Lmn-tool';
+export const UPDATE_BRANCH = 'main';
+export const UPDATE_TIMEOUT_MS = 10_000;
+
+const LMN_HOME = path.join(os.tmpdir(), 'lmn-tool-home');
+const DATA_DIR = path.join(LMN_HOME, '.local', 'share', 'lmn-tool');
+const CONFIG_DIR = path.join(LMN_HOME, '.config', 'lmn-tool');
+const CONFIG_FILE = path.join(CONFIG_DIR, 'config.json');
+const CACHE_DIR = path.join(LMN_HOME, '.cache', 'lmn-tool');
+const NOTES_FILE = path.join(DATA_DIR, 'notes.txt');
+const PROJECTS_DIR = path.join(LMN_HOME, 'Projects');
+const BACKUPS_DIR = path.join(LMN_HOME, 'LmnBackups');
+
+export interface WizardState {
+  step:
+    | 'name'
+    | 'type'
+    | 'lang'
+    | 'pkg'
+    | 'readme'
+    | 'git'
+    | 'src'
+    | 'runnable';
+  name?: string;
+  projectType?: string;
+  language?: string;
+  packageName?: string;
+  withReadme?: boolean;
+  withGit?: boolean;
+  withSrc?: boolean;
+  runnable?: boolean;
+}
+
+export interface CommandResult {
+  stdout: string;
+  stderr: string;
+  exitCode: number;
+  command: string;
+  durationMs: number;
+  meta?: {
+    timerSeconds?: number;
+    backupFile?: string;
+    promptType?:
+      | 'clean-confirm'
+      | 'notes-clear-confirm'
+      | 'create-name'
+      | 'notes-add'
+      | 'wizard';
+    promptLabel?: string;
+    options?: string[];
+    defaultValue?: string;
+    wizard?: WizardState;
+    clearScreen?: boolean;
+  };
+}
+
+interface LmnConfig {
+  projects_dir: string;
+  default_branch: string;
+  ai_model: string;
+  package_prefix: string;
+  color: boolean;
+}
+
+const DEFAULT_CONFIG: LmnConfig = {
+  projects_dir: '~/Projects',
+  default_branch: 'main',
+  ai_model: 'gemini-4-hydrogen',
+  package_prefix: 'com.lmn',
+  color: true,
+};
+
+const PROJECT_TYPES = ['Android', 'Website', 'Script', 'Library', 'CLI Tool'];
+const LANGUAGES_BY_TYPE: Record<string, string[]> = {
+  Android: ['Kotlin', 'Java', 'Compose', 'XML'],
+  Website: ['HTML/CSS/JS', 'React', 'Next.js', 'Vite'],
+  Script: ['Python', 'Bash', 'Node.js', 'Go'],
+  Library: ['Python', 'Node.js', 'Kotlin'],
+  'CLI Tool': ['Python', 'Node.js', 'Bash', 'Go'],
+};
+
+function paint(text: string, code: string): string {
+  return `\x1b[${code}m${text}\x1b[0m`;
+}
+
+function ok(message: string): string {
+  return paint('[OK] ', '32;1') + message;
+}
+
+function warn(message: string): string {
+  return paint('[!]  ', '33;1') + message;
+}
+
+function errLine(message: string): string {
+  return paint('[ERR] ', '31;1') + message;
+}
+
+function title(message: string): string {
+  return `\n${paint(message, '36;1')}\n${paint('─'.repeat(Math.max(12, message.length)), '36')}`;
+}
+
+export function humanBytes(size: number): string {
+  let value = Number(size);
+  const units = ['B', 'KB', 'MB', 'GB', 'TB'];
+  for (const unit of units) {
+    if (value < 1024 || unit === 'TB') {
+      return `${value.toFixed(1)} ${unit}`;
+    }
+    value /= 1024;
+  }
+  return `${value.toFixed(1)} TB`;
+}
+
+function htmlEscape(value: string): string {
+  return value
+    .replaceAll('&', '&amp;')
+    .replaceAll('<', '&lt;')
+    .replaceAll('>', '&gt;')
+    .replaceAll('"', '&quot;')
+    .replaceAll("'", '&#39;');
+}
+
+function ensureSandboxSeeded(): void {
+  fs.mkdirSync(LMN_HOME, { recursive: true });
+  fs.mkdirSync(DATA_DIR, { recursive: true });
+  fs.mkdirSync(CONFIG_DIR, { recursive: true });
+  fs.mkdirSync(PROJECTS_DIR, { recursive: true });
+}
+
+function loadConfig(): LmnConfig {
+  if (fs.existsSync(CONFIG_FILE)) {
+    try {
+      const parsed = JSON.parse(fs.readFileSync(CONFIG_FILE, 'utf-8')) as Partial<LmnConfig>;
+      return { ...DEFAULT_CONFIG, ...parsed };
+    } catch {
+      return { ...DEFAULT_CONFIG };
+    }
+  }
+  return { ...DEFAULT_CONFIG };
+}
+
+function saveConfig(cfg: LmnConfig): void {
+  fs.mkdirSync(CONFIG_DIR, { recursive: true });
+  fs.writeFileSync(CONFIG_FILE, JSON.stringify(cfg, null, 2) + '\n', 'utf-8');
+}
+
+function expandPath(rawPath: string): string {
+  if (rawPath === '~') return LMN_HOME;
+  if (rawPath.startsWith('~/')) return path.resolve(LMN_HOME, rawPath.slice(2));
+  return path.resolve(process.cwd(), rawPath);
+}
+
+function isWithinAllowedRoots(target: string): boolean {
+  const resolved = path.resolve(target);
+  const allowedRoots = [path.resolve(process.cwd()), path.resolve(LMN_HOME)];
+  return allowedRoots.some(
+    (root) => resolved === root || resolved.startsWith(root + path.sep),
+  );
+}
+
+function formatDisplayPath(resolvedPath: string): string {
+  const homeResolved = path.resolve(LMN_HOME);
+  if (resolvedPath === homeResolved) return '~';
+  if (resolvedPath.startsWith(homeResolved + path.sep)) {
+    return '~/' + path.relative(homeResolved, resolvedPath);
+  }
+  const cwdResolved = path.resolve(process.cwd());
+  if (resolvedPath === cwdResolved) return '.';
+  if (resolvedPath.startsWith(cwdResolved + path.sep)) {
+    return './' + path.relative(cwdResolved, resolvedPath);
+  }
+  return resolvedPath;
+}
+
+export function tokenizeCommand(input: string): string[] {
+  const tokens: string[] = [];
+  let current = '';
+  let quote: '"' | "'" | null = null;
+  let escaping = false;
+
+  for (let i = 0; i < input.length; i += 1) {
+    const ch = input[i];
+    if (escaping) {
+      current += ch;
+      escaping = false;
+      continue;
+    }
+    if (ch === '\\' && quote !== "'") {
+      escaping = true;
+      continue;
+    }
+    if (quote) {
+      if (ch === quote) quote = null;
+      else current += ch;
+      continue;
+    }
+    if (ch === '"' || ch === "'") {
+      quote = ch;
+      continue;
+    }
+    if (/\s/.test(ch)) {
+      if (current.length > 0) {
+        tokens.push(current);
+        current = '';
+      }
+      continue;
+    }
+    current += ch;
+  }
+  if (current.length > 0) tokens.push(current);
+  return tokens;
+}
+
+function showBanner(): string {
+  const art = paint(
+    `
+ _                _____           _
+| |    _ __ ___  |_   _|__   ___ | |
+| |   | '_ \` _ \\   | |/ _ \\ / _ \\| |
+| |___| | | | | |  | | (_) | (_) | |
+|_____|_| |_| |_|  |_|\\___/ \\___/|_|`,
+    '35;1',
+  );
+  return `${art}\n${paint(`${APP_NAME} v${VERSION}`, '36;1')}`;
+}
+
+interface HelpSection {
+  label: string;
+  commands: Array<[string, string]>;
+}
+
+const HELP_SECTIONS: Record<string, HelpSection> = {
+  core: {
+    label: 'Core (أساسيات)',
+    commands: [
+      ['help [section]', 'Show grouped commands or filter by section'],
+      ['version', 'Show Lmn Tool version'],
+      ['update [--check]', 'Check and verify updates from GitHub'],
+      ['doctor', 'Check installed Termux/Linux dev tools'],
+      ['config [show|get|set|reset]', 'Inspect or update configuration'],
+      ['self-test', 'Run built-in verification & smoke tests'],
+    ],
+  },
+  project: {
+    label: 'Project (مشاريع)',
+    commands: [
+      ['new [name...]', 'Interactive smart project scaffolding wizard'],
+      ['open <name>', 'Show project path and files'],
+      ['list [path]', 'List projects in ~/Projects (alias: projects)'],
+      ['rename <old> <new>', 'Rename a project folder'],
+      ['delete <name> [-y]', 'Delete a project folder'],
+      ['search <query>', 'Search projects by name'],
+    ],
+  },
+  github: {
+    label: 'GitHub (Git / GitHub)',
+    commands: [
+      ['clone <repo> [dest]', 'Clone repository or owner/repo shorthand'],
+      ['status', 'Show concise Git status & remotes'],
+      ['pull [remote] [branch]', 'Pull latest commits'],
+      ['push [remote] [branch]', 'Push commits to remote'],
+      ['sync', 'Fetch --all --prune & pull --rebase'],
+      ['release <tag>', 'Create Git tag / GitHub release'],
+    ],
+  },
+  android: {
+    label: 'Android (أندرويد)',
+    commands: [
+      ['build [task]', 'Build Android project (./gradlew assembleDebug)'],
+      ['apk [path]', 'Scan and inspect generated APK files'],
+      ['sign <apk>', 'Sign APK with apksigner or jarsigner'],
+      ['gradle <args...>', 'Run ./gradlew or system gradle'],
+      ['adb <args...>', 'Run adb (default: adb devices)'],
+    ],
+  },
+  ai: {
+    label: 'AI (الذكاء الاصطناعي)',
+    commands: [
+      ['ask <prompt...>', 'Ask a coding or Termux question'],
+      ['explain <file|text>', 'Explain a file or code snippet'],
+      ['review <file|text>', 'Review code for bugs & improvements'],
+      ['fix <file|error>', 'Diagnose and suggest minimal fixes'],
+      ['commit', 'Generate conventional commit message from git diff'],
+    ],
+  },
+  package: {
+    label: 'Package (إدارة الحزم)',
+    commands: [
+      ['pkg install <pkgs...>', 'Install packages via pkg/apt/pip/npm'],
+      ['pkg uninstall <pkgs...>', 'Uninstall packages'],
+      ['pkg update', 'Update package manager indexes'],
+      ['pkg search <query>', 'Search available packages'],
+      ['pkg list', 'List installed packages'],
+    ],
+  },
+  system: {
+    label: 'System (النظام)',
+    commands: [
+      ['info', 'Show platform, runtime, Termux & home info'],
+      ['cpu', 'Show CPU architecture, cores & model'],
+      ['ram', 'Show memory usage (alias: memory)'],
+      ['storage [path]', 'Show disk usage'],
+      ['battery', 'Show battery percentage & status'],
+      ['network', 'Show hostname, local IP, DNS & GitHub HTTPS'],
+    ],
+  },
+  utils: {
+    label: 'Utilities (أدوات سريعة - v1.x compatible)',
+    commands: [
+      ['notes [add|list|search|clear]', 'Manage session notes'],
+      ['backup <path>', 'Create downloadable ZIP archive'],
+      ['tree [path] [--depth N]', 'Display folder tree'],
+      ['size <path>', 'Measure file or folder size'],
+      ['hash <path>', 'Calculate SHA-256 checksum'],
+      ['timer <seconds>', 'Live countdown timer (0–86400s)'],
+      ['random [min] [max]', 'Generate random integer'],
+      ['date [--utc]', 'Show local or UTC date/time'],
+      ['clean [-y]', 'Clean Lmn Tool cache'],
+    ],
+  },
+};
+
+const SECTION_ALIASES: Record<string, string> = {
+  core: 'core',
+  basics: 'core',
+  project: 'project',
+  projects: 'project',
+  github: 'github',
+  git: 'github',
+  android: 'android',
+  ai: 'ai',
+  package: 'package',
+  packages: 'package',
+  pkg: 'package',
+  system: 'system',
+  sys: 'system',
+  utils: 'utils',
+  util: 'utils',
+};
+
+function showHelp(section?: string): { stdout: string; stderr: string; exitCode: number } {
+  if (section) {
+    const key = SECTION_ALIASES[section.toLowerCase()];
+    if (!key || !HELP_SECTIONS[key]) {
+      return {
+        stdout: '',
+        stderr:
+          errLine(`Unknown help section: '${section}'.`) +
+          `\nAvailable sections: ${Object.keys(HELP_SECTIONS).join(', ')}`,
+        exitCode: 2,
+      };
+    }
+    const sec = HELP_SECTIONS[key];
+    const lines = [title(sec.label)];
+    for (const [usage, desc] of sec.commands) {
+      lines.push(`  ${paint(usage.padEnd(30, ' '), '32;1')} ${desc}`);
+    }
+    lines.push(`\nTip: Run ${paint('lmn help', '36')} to view all groups.`);
+    return { stdout: lines.join('\n'), stderr: '', exitCode: 0 };
+  }
+
+  const lines = [
+    showBanner(),
+    '',
+    'Usage: lmn <command> [options]  |  lmn <group> <command> [options]',
+    'Filter by group: lmn help <core|project|github|android|ai|package|system|utils>',
+  ];
+
+  for (const [key, sec] of Object.entries(HELP_SECTIONS)) {
+    lines.push(title(`${sec.label}  [${key}]`));
+    for (const [usage, desc] of sec.commands) {
+      lines.push(`  ${paint(usage.padEnd(30, ' '), '32;1')} ${desc}`);
+    }
+  }
+
+  lines.push('\nExamples:');
+  lines.push('  lmn new my app');
+  lines.push('  lmn help android');
+  lines.push('  lmn github status');
+  lines.push('  lmn ai ask "how do I check open ports in Linux?"');
+  lines.push('  lmn update --check');
+  return { stdout: lines.join('\n'), stderr: '', exitCode: 0 };
+}
+
+function cmdInfo(): { stdout: string; stderr: string; exitCode: number } {
+  const lines = [
+    title('System information'),
+    `Platform       : ${os.platform()}-${os.release()}-${os.arch()}`,
+    `System         : ${os.type()} ${os.release()}`,
+    `Machine        : ${os.machine ? os.machine() : os.arch()}`,
+    `Runtime        : Node.js ${process.version.replace(/^v/, '')}`,
+    `Architecture   : ${process.arch.includes('64') ? '64-bit' : '32-bit'}`,
+    `Termux         : ${
+      (process.env.PREFIX ?? '').startsWith('/data/data/com.termux')
+        ? 'Yes'
+        : 'Not detected'
+    }`,
+    `Home           : ~ (${LMN_HOME})`,
+  ];
+  return { stdout: lines.join('\n'), stderr: '', exitCode: 0 };
+}
+
+async function whichExecutable(name: string): Promise<string | null> {
+  try {
+    const { stdout } = await execFileAsync('which', [name], { timeout: 3000 });
+    return stdout.trim() || null;
+  } catch {
+    return null;
+  }
+}
+
+async function cmdDoctor(): Promise<{ stdout: string; stderr: string; exitCode: number }> {
+  const checks: Array<{ name: string; cmd: string; args: string[] }> = [
+    { name: 'node', cmd: process.execPath, args: ['--version'] },
+    { name: 'npm', cmd: 'npm', args: ['--version'] },
+    { name: 'python', cmd: 'python3', args: ['--version'] },
+    { name: 'git', cmd: 'git', args: ['--version'] },
+    { name: 'java', cmd: 'java', args: ['-version'] },
+    { name: 'javac', cmd: 'javac', args: ['-version'] },
+    { name: 'gradle', cmd: 'gradle', args: ['--version'] },
+    { name: 'clang', cmd: 'clang', args: ['--version'] },
+    { name: 'cmake', cmd: 'cmake', args: ['--version'] },
+    { name: 'make', cmd: 'make', args: ['--version'] },
+    { name: 'curl', cmd: 'curl', args: ['--version'] },
+    { name: 'wget', cmd: 'wget', args: ['--version'] },
+    { name: 'zip', cmd: 'zip', args: ['-v'] },
+    { name: 'unzip', cmd: 'unzip', args: ['-v'] },
+    { name: 'adb', cmd: 'adb', args: ['version'] },
+    { name: 'pkg', cmd: 'pkg', args: ['--version'] },
+    { name: 'gh', cmd: 'gh', args: ['--version'] },
+  ];
+
+  const lines: string[] = [title('Environment check')];
+  let found = 0;
+  const results = await Promise.all(
+    checks.map(async (check) => {
+      const binPath =
+        check.name === 'node' ? process.execPath : await whichExecutable(check.cmd);
+      if (!binPath) {
+        return { found: false, line: `${paint('MISSING', '31')}  ${check.name}` };
+      }
+      let detail = 'Installed';
+      try {
+        const res = await execFileAsync(check.cmd, check.args, { timeout: 4000 });
+        const combined = `${res.stdout || ''}\n${res.stderr || ''}`.trim();
+        const firstLine = combined.split(/\r?\n/).find((l) => l.trim().length > 0);
+        if (firstLine) detail = firstLine.trim().slice(0, 65);
+      } catch (err: unknown) {
+        const execErr = err as { stdout?: string; stderr?: string };
+        const combined = `${execErr.stdout || ''}\n${execErr.stderr || ''}`.trim();
+        const firstLine = combined.split(/\r?\n/).find((l) => l.trim().length > 0);
+        detail = firstLine ? firstLine.trim().slice(0, 65) : 'Installed (version check unavailable)';
+      }
+      return {
+        found: true,
+        line: `${paint('FOUND', '32')}    ${check.name.padEnd(8, ' ')} ${detail}`,
+      };
+    }),
+  );
+
+  for (const item of results) {
+    if (item.found) found += 1;
+    lines.push(item.line);
+  }
+  lines.push(`\nDetected ${found} of ${checks.length} tools.`);
+  return { stdout: lines.join('\n'), stderr: '', exitCode: 0 };
+}
+
+function cmdConfig(args: string[]): { stdout: string; stderr: string; exitCode: number } {
+  const action = args[0] ?? 'show';
+  const cfg = loadConfig();
+
+  if (action === 'show') {
+    const lines = [title(`Configuration (${formatDisplayPath(CONFIG_FILE)})`)];
+    for (const [k, v] of Object.entries(cfg)) {
+      lines.push(`${k.padEnd(16, ' ')}: ${String(v)}`);
+    }
+    return { stdout: lines.join('\n'), stderr: '', exitCode: 0 };
+  }
+  if (action === 'get') {
+    const key = args[1] as keyof LmnConfig | undefined;
+    if (!key) return { stdout: '', stderr: errLine('Usage: lmn config get KEY'), exitCode: 2 };
+    if (!(key in cfg)) return { stdout: '', stderr: errLine(`Unknown config key: ${key}`), exitCode: 2 };
+    return { stdout: String(cfg[key]), stderr: '', exitCode: 0 };
+  }
+  if (action === 'set') {
+    const key = args[1] as keyof LmnConfig | undefined;
+    const val = args[2];
+    if (!key || val === undefined) {
+      return { stdout: '', stderr: errLine('Usage: lmn config set KEY VALUE'), exitCode: 2 };
+    }
+    if (!(key in cfg)) {
+      return { stdout: '', stderr: errLine(`Unknown config key: ${key}`), exitCode: 2 };
+    }
+    if (key === 'color') {
+      cfg.color = ['1', 'true', 'yes', 'on'].includes(val.toLowerCase());
+    } else {
+      cfg[key] = val;
+    }
+    saveConfig(cfg);
+    return { stdout: ok(`Updated config: ${key} = ${String(cfg[key])}`), stderr: '', exitCode: 0 };
+  }
+  if (action === 'reset') {
+    saveConfig({ ...DEFAULT_CONFIG });
+    return { stdout: ok('Configuration reset to defaults.'), stderr: '', exitCode: 0 };
+  }
+  return {
+    stdout: '',
+    stderr: errLine('Unknown config action. Use show, get, set, or reset.'),
+    exitCode: 2,
+  };
+}
+
+async function cmdSelfTest(): Promise<{ stdout: string; stderr: string; exitCode: number }> {
+  const lines = [title('Lmn Tool self-test')];
+  let passed = 0;
+  let failed = 0;
+
+  const check = (label: string, fn: () => void) => {
+    try {
+      fn();
+      lines.push(ok(label));
+      passed += 1;
+    } catch (e: unknown) {
+      const msg = e instanceof Error ? e.message : String(e);
+      lines.push(errLine(`${label}: ${msg}`));
+      failed += 1;
+    }
+  };
+
+  check('Version is semantic', () => {
+    versionTuple(VERSION);
+  });
+  check('Human bytes formatting', () => {
+    if (humanBytes(1024) !== '1.0 KB') throw new Error('Expected 1.0 KB');
+  });
+  check('All 8 help sections populated', () => {
+    if (Object.keys(HELP_SECTIONS).length < 8) throw new Error('Missing sections');
+  });
+  check('Configuration loader', () => {
+    const cfg = loadConfig();
+    if (!cfg.ai_model) throw new Error('Missing ai_model');
+  });
+  check('Local version.json consistency', () => {
+    const manifestPath = path.join(process.cwd(), 'version.json');
+    if (fs.existsSync(manifestPath)) {
+      const data = JSON.parse(fs.readFileSync(manifestPath, 'utf-8')) as {
+        version?: string;
+        sha256?: string;
+      };
+      if (data.version !== VERSION) {
+        throw new Error(`version.json (${data.version}) != ${VERSION}`);
+      }
+      const lmnPath = path.join(process.cwd(), 'lmn');
+      if (fs.existsSync(lmnPath)) {
+        const digest = crypto.createHash('sha256').update(fs.readFileSync(lmnPath)).digest('hex');
+        if (digest !== data.sha256) throw new Error('lmn sha256 mismatch');
+      }
+    }
+  });
+
+  // Also run Python CLI self-test if python3 and ./lmn exist
+  const pythonBin = await whichExecutable('python3');
+  const lmnEntry = path.join(process.cwd(), 'lmn');
+  if (pythonBin && fs.existsSync(lmnEntry)) {
+    try {
+      await execFileAsync(pythonBin, [lmnEntry, 'self-test'], { cwd: process.cwd(), timeout: 8000 });
+      lines.push(ok('Python Termux CLI self-test (lmn self-test)'));
+      passed += 1;
+    } catch (e: unknown) {
+      const msg = e instanceof Error ? e.message : String(e);
+      lines.push(errLine(`Python CLI self-test failed: ${msg}`));
+      failed += 1;
+    }
+  }
+
+  lines.push(`\nSelf-test summary: ${passed} passed, ${failed} failed.`);
+  return { stdout: lines.join('\n'), stderr: '', exitCode: failed === 0 ? 0 : 1 };
+}
+
+function cmdStorage(args: string[]): { stdout: string; stderr: string; exitCode: number } {
+  const rawPath = args[0] ?? '~';
+  const target = rawPath === '/' ? '/' : expandPath(rawPath);
+  if (target !== '/' && !isWithinAllowedRoots(target)) {
+    return { stdout: '', stderr: errLine('Access outside workspace and Lmn home is restricted.'), exitCode: 2 };
+  }
+  if (!fs.existsSync(target)) {
+    return { stdout: '', stderr: errLine(`Path does not exist: ${target}`), exitCode: 2 };
+  }
+  try {
+    const stat = fs.statfsSync(target);
+    const total = Number(stat.blocks) * Number(stat.bsize);
+    const free = Number(stat.bavail) * Number(stat.bsize);
+    const used = Math.max(0, total - Number(stat.bfree) * Number(stat.bsize));
+    const lines = [
+      title(`Storage: ${target === '/' ? '/' : formatDisplayPath(target)}`),
+      `Total : ${humanBytes(total)}`,
+      `Used  : ${humanBytes(used)}`,
+      `Free  : ${humanBytes(free)}`,
+    ];
+    if (total > 0) lines.push(`Usage : ${((used / total) * 100).toFixed(1)}%`);
+    return { stdout: lines.join('\n'), stderr: '', exitCode: 0 };
+  } catch (exc: unknown) {
+    const msg = exc instanceof Error ? exc.message : String(exc);
+    return { stdout: '', stderr: errLine(`Could not read storage information: ${msg}`), exitCode: 1 };
+  }
+}
+
+function cmdMemory(): { stdout: string; stderr: string; exitCode: number } {
+  const lines = [title('Memory (RAM) information')];
+  const meminfoPath = '/proc/meminfo';
+  let total: number | undefined;
+  let available: number | undefined;
+  let swapTotal: number | undefined;
+
+  if (fs.existsSync(meminfoPath)) {
+    try {
+      const content = fs.readFileSync(meminfoPath, 'utf-8');
+      const values: Record<string, number> = {};
+      for (const line of content.split(/\r?\n/)) {
+        const parts = line.trim().split(/\s+/);
+        if (parts.length >= 2 && parts[0].endsWith(':')) {
+          const kb = Number.parseInt(parts[1], 10);
+          if (!Number.isNaN(kb)) values[parts[0].slice(0, -1)] = kb * 1024;
+        }
+      }
+      total = values.MemTotal;
+      available = values.MemAvailable ?? values.MemFree;
+      swapTotal = values.SwapTotal;
+    } catch {
+      // Fallback
+    }
+  }
+  if (total === undefined) {
+    total = os.totalmem();
+    available = os.freemem();
+  }
+  lines.push(`Total     : ${humanBytes(total)}`);
+  if (available !== undefined) {
+    const used = Math.max(0, total - available);
+    const pct = total > 0 ? ((used / total) * 100).toFixed(1) : '0.0';
+    lines.push(`Available : ${humanBytes(available)}`);
+    lines.push(`In use*   : ${humanBytes(used)} (${pct}%)`);
+  }
+  if (swapTotal) lines.push(`Swap      : ${humanBytes(swapTotal)}`);
+  lines.push('*Approximate system reading; container/OS limits may restrict visibility.');
+  return { stdout: lines.join('\n'), stderr: '', exitCode: 0 };
+}
+
+function cmdCpu(): { stdout: string; stderr: string; exitCode: number } {
+  let model: string | null = null;
+  const cpuinfoPath = '/proc/cpuinfo';
+  if (fs.existsSync(cpuinfoPath)) {
+    try {
+      const content = fs.readFileSync(cpuinfoPath, 'utf-8');
+      for (const line of content.split(/\r?\n/)) {
+        const lower = line.toLowerCase();
+        if (
+          lower.startsWith('model name') ||
+          lower.startsWith('hardware') ||
+          lower.startsWith('processor\t') ||
+          lower.startsWith('cpu model')
+        ) {
+          const candidate = line.split(':').slice(1).join(':').trim();
+          if (candidate && !/^\d+$/.test(candidate)) {
+            model = candidate;
+            break;
+          }
+        }
+      }
+    } catch {
+      // Fallback
+    }
+  }
+  const cpus = os.cpus();
+  if (!model && cpus.length > 0 && cpus[0].model) model = cpus[0].model;
+
+  return {
+    stdout: [
+      title('CPU information'),
+      `Architecture : ${os.arch() || 'Unknown'}`,
+      `Logical cores: ${cpus.length || 'Unknown'}`,
+      `CPU model    : ${model || 'Not exposed by the system'}`,
+    ].join('\n'),
+    stderr: '',
+    exitCode: 0,
+  };
+}
+
+async function cmdBattery(): Promise<{ stdout: string; stderr: string; exitCode: number }> {
+  const lines = [title('Battery information')];
+  const powerDir = '/sys/class/power_supply';
+  if (fs.existsSync(powerDir)) {
+    try {
+      for (const entry of fs.readdirSync(powerDir)) {
+        const capPath = path.join(powerDir, entry, 'capacity');
+        if (fs.existsSync(capPath)) {
+          const pct = fs.readFileSync(capPath, 'utf-8').trim();
+          const stPath = path.join(powerDir, entry, 'status');
+          const status = fs.existsSync(stPath) ? fs.readFileSync(stPath, 'utf-8').trim() : 'Unknown';
+          lines.push(`Device      : ${entry}`);
+          lines.push(`Percentage  : ${pct}%`);
+          lines.push(`Status      : ${status}`);
+          return { stdout: lines.join('\n'), stderr: '', exitCode: 0 };
+        }
+      }
+    } catch {
+      // ignore
+    }
+  }
+  lines.push(warn('Battery telemetry unavailable in container. On Termux, install Termux:API (pkg install termux-api).'));
+  return { stdout: lines.join('\n'), stderr: '', exitCode: 0 };
+}
+
+async function cmdNetwork(): Promise<{ stdout: string; stderr: string; exitCode: number }> {
+  const lines = [title('Network status'), `Hostname    : ${os.hostname()}`];
+  const nets = os.networkInterfaces();
+  let localIp = 'Unavailable';
+  for (const list of Object.values(nets)) {
+    for (const iface of list ?? []) {
+      if (iface.family === 'IPv4' && !iface.internal) {
+        localIp = iface.address;
+        break;
+      }
+    }
+    if (localIp !== 'Unavailable') break;
+  }
+  lines.push(`Local IP    : ${localIp}`);
+
+  try {
+    const controller = new AbortController();
+    const t = setTimeout(() => controller.abort(), 5000);
+    const res = await fetch('https://api.github.com/zen', {
+      headers: { 'User-Agent': 'lmn-tool' },
+      signal: controller.signal,
+    });
+    clearTimeout(t);
+    lines.push(`GitHub HTTPS: OK (HTTP ${res.status})`);
+  } catch (e: unknown) {
+    const msg = e instanceof Error ? e.message : String(e);
+    lines.push(`GitHub HTTPS: Failed (${msg})`);
+  }
+  return { stdout: lines.join('\n'), stderr: '', exitCode: 0 };
+}
+
+function safeProjectName(name: string): boolean {
+  return Boolean(
+    name &&
+      name !== '.' &&
+      name !== '..' &&
+      !name.includes('/') &&
+      !name.includes('\\') &&
+      !name.includes('\0'),
+  );
+}
+
+function slugify(name: string): string {
+  return name.trim().toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '') || 'my-app';
+}
+
+function defaultPackageName(name: string, projectType: string, language: string): string {
+  const cfg = loadConfig();
+  const slug = name.trim().toLowerCase().replace(/[^a-z0-9]+/g, '_').replace(/^_+|_+$/g, '') || 'myapp';
+  if (projectType === 'Android' || language === 'Kotlin') {
+    return `${cfg.package_prefix}.${slug.replaceAll('_', '')}`;
+  }
+  if (projectType === 'Website' || ['Node.js', 'React', 'Next.js', 'Vite'].includes(language)) {
+    return slugify(name);
+  }
+  return slug;
+}
+
+export function scaffoldProjectFiles(opts: {
+  name: string;
+  root: string;
+  projectType: string;
+  language: string;
+  packageName: string;
+  withReadme: boolean;
+  withGit: boolean;
+  withSrc: boolean;
+  runnable: boolean;
+}): string {
+  const target = path.join(opts.root, opts.name);
+  fs.mkdirSync(target, { recursive: true });
+
+  if (opts.withReadme) {
+    fs.writeFileSync(
+      path.join(target, 'README.md'),
+      `# ${opts.name}\n\n- Type: ${opts.projectType}\n- Stack: ${opts.language}\n- Package: \`${opts.packageName}\`\n\nScaffolded with Lmn Tool v${VERSION}.\n`,
+      'utf-8',
+    );
+  }
+
+  fs.writeFileSync(
+    path.join(target, '.gitignore'),
+    '__pycache__/\n*.py[cod]\n.env\n.venv/\nnode_modules/\ndist/\nbuild/\n.gradle/\n*.apk\n',
+    'utf-8',
+  );
+
+  const srcDir = path.join(target, 'src');
+  if (opts.withSrc) fs.mkdirSync(srcDir, { recursive: true });
+
+  if (opts.projectType === 'Android') {
+    const pkgParts = opts.packageName.split('.');
+    const javaRoot = path.join(target, 'app', 'src', 'main', 'java', ...pkgParts);
+    const resLayout = path.join(target, 'app', 'src', 'main', 'res', 'layout');
+    fs.mkdirSync(javaRoot, { recursive: true });
+    fs.mkdirSync(resLayout, { recursive: true });
+    fs.writeFileSync(path.join(target, 'settings.gradle.kts'), `rootProject.name = "${opts.name}"\ninclude(":app")\n`, 'utf-8');
+    fs.writeFileSync(path.join(target, 'build.gradle.kts'), '// Top-level build file\n', 'utf-8');
+    fs.writeFileSync(
+      path.join(target, 'app', 'build.gradle.kts'),
+      `plugins {\n    id("com.android.application")\n}\n\nandroid {\n    namespace = "${opts.packageName}"\n    compileSdk = 35\n    defaultConfig {\n        applicationId = "${opts.packageName}"\n        minSdk = 24\n        targetSdk = 35\n    }\n}\n`,
+      'utf-8',
+    );
+    fs.writeFileSync(
+      path.join(target, 'app', 'src', 'main', 'AndroidManifest.xml'),
+      `<manifest xmlns:android="http://schemas.android.com/apk/res/android">\n    <application android:label="${htmlEscape(opts.name)}">\n        <activity android:name=".MainActivity" android:exported="true" />\n    </application>\n</manifest>\n`,
+      'utf-8',
+    );
+    if (opts.runnable) {
+      if (opts.language === 'Java') {
+        fs.writeFileSync(
+          path.join(javaRoot, 'MainActivity.java'),
+          `package ${opts.packageName};\n\nimport android.app.Activity;\nimport android.os.Bundle;\n\npublic class MainActivity extends Activity {\n    @Override protected void onCreate(Bundle savedInstanceState) { super.onCreate(savedInstanceState); }\n}\n`,
+          'utf-8',
+        );
+      } else {
+        fs.writeFileSync(
+          path.join(javaRoot, 'MainActivity.kt'),
+          `package ${opts.packageName}\n\nimport android.app.Activity\nimport android.os.Bundle\n\nclass MainActivity : Activity() {\n    override fun onCreate(savedInstanceState: Bundle?) { super.onCreate(savedInstanceState) }\n}\n`,
+          'utf-8',
+        );
+      }
+    }
+  } else if (opts.projectType === 'Website') {
+    const safeTitle = htmlEscape(opts.name);
+    if (opts.language === 'HTML/CSS/JS') {
+      fs.writeFileSync(
+        path.join(target, 'index.html'),
+        `<!doctype html>\n<html lang="en">\n<head>\n  <meta charset="utf-8">\n  <meta name="viewport" content="width=device-width, initial-scale=1">\n  <title>${safeTitle}</title>\n  <link rel="stylesheet" href="style.css">\n</head>\n<body>\n  <main><h1>${safeTitle}</h1><p>Ready to build.</p></main>\n  <script src="app.js"></script>\n</body>\n</html>\n`,
+        'utf-8',
+      );
+      fs.writeFileSync(path.join(target, 'style.css'), 'body { font-family: system-ui, sans-serif; margin: 3rem; }\n', 'utf-8');
+      fs.writeFileSync(path.join(target, 'app.js'), '"use strict";\nconsole.log("Ready");\n', 'utf-8');
+    } else {
+      fs.writeFileSync(
+        path.join(target, 'package.json'),
+        JSON.stringify(
+          {
+            name: slugify(opts.packageName),
+            version: '0.1.0',
+            private: true,
+            type: 'module',
+            scripts:
+              opts.language === 'Next.js'
+                ? { dev: 'next dev', build: 'next build' }
+                : { dev: 'vite', build: 'vite build' },
+          },
+          null,
+          2,
+        ) + '\n',
+        'utf-8',
+      );
+      const entryDir = opts.withSrc ? srcDir : target;
+      fs.mkdirSync(entryDir, { recursive: true });
+      if (opts.runnable) {
+        fs.writeFileSync(
+          path.join(entryDir, 'main.jsx'),
+          `import React from "react";\nimport { createRoot } from "react-dom/client";\ncreateRoot(document.getElementById("root")).render(<h1>Hello from ${safeTitle}!</h1>);\n`,
+          'utf-8',
+        );
+      }
+    }
+  } else {
+    const codeDir = opts.withSrc ? srcDir : target;
+    fs.mkdirSync(codeDir, { recursive: true });
+    if (opts.language === 'Python') {
+      fs.writeFileSync(path.join(target, 'requirements.txt'), '', 'utf-8');
+      if (opts.runnable) {
+        fs.writeFileSync(
+          path.join(codeDir, 'main.py'),
+          `def main():\n    print("Hello from ${opts.name}!")\n\nif __name__ == "__main__":\n    main()\n`,
+          'utf-8',
+        );
+      }
+    } else if (opts.language === 'Bash') {
+      if (opts.runnable) {
+        fs.writeFileSync(path.join(codeDir, 'run.sh'), `#!/usr/bin/env bash\necho "Hello from ${opts.name}!"\n`, 'utf-8');
+      }
+    } else if (opts.language === 'Node.js') {
+      fs.writeFileSync(
+        path.join(target, 'package.json'),
+        JSON.stringify(
+          {
+            name: slugify(opts.packageName),
+            version: '0.1.0',
+            type: 'module',
+            scripts: { start: `node ${opts.withSrc ? 'src/' : ''}index.js` },
+          },
+          null,
+          2,
+        ) + '\n',
+        'utf-8',
+      );
+      if (opts.runnable) {
+        fs.writeFileSync(path.join(codeDir, 'index.js'), `console.log("Hello from ${opts.name}!");\n`, 'utf-8');
+      }
+    } else if (opts.language === 'Go') {
+      fs.writeFileSync(path.join(target, 'go.mod'), `module ${slugify(opts.packageName)}\n\ngo 1.22\n`, 'utf-8');
+      if (opts.runnable) {
+        fs.writeFileSync(path.join(codeDir, 'main.go'), `package main\nimport "fmt"\nfunc main() { fmt.Println("Hello from ${opts.name}!") }\n`, 'utf-8');
+      }
+    } else if (opts.language === 'Kotlin' && opts.runnable) {
+      fs.writeFileSync(path.join(codeDir, 'Main.kt'), `fun main() { println("Hello from ${opts.name}!") }\n`, 'utf-8');
+    }
+  }
+
+  return target;
+}
+
+function cmdNewStart(args: string[]): {
+  stdout: string;
+  stderr: string;
+  exitCode: number;
+  meta?: CommandResult['meta'];
+} {
+  let typeFlag: string | undefined;
+  let langFlag: string | undefined;
+  let pkgFlag: string | undefined;
+  let readmeFlag: boolean | undefined;
+  let gitFlag: boolean | undefined;
+  let srcFlag: boolean | undefined;
+  let runnableFlag: boolean | undefined;
+  const positional: string[] = [];
+
+  for (let i = 0; i < args.length; i += 1) {
+    const a = args[i];
+    if (a === '--type' && i + 1 < args.length) {
+      typeFlag = args[++i];
+    } else if (a === '--lang' && i + 1 < args.length) {
+      langFlag = args[++i];
+    } else if (a === '--pkg' && i + 1 < args.length) {
+      pkgFlag = args[++i];
+    } else if (a === '--readme') {
+      readmeFlag = true;
+    } else if (a === '--no-readme') {
+      readmeFlag = false;
+    } else if (a === '--git') {
+      gitFlag = true;
+    } else if (a === '--no-git') {
+      gitFlag = false;
+    } else if (a === '--src') {
+      srcFlag = true;
+    } else if (a === '--no-src') {
+      srcFlag = false;
+    } else if (a === '--runnable') {
+      runnableFlag = true;
+    } else if (a === '--no-runnable') {
+      runnableFlag = false;
+    } else if (!a.startsWith('-')) {
+      positional.push(a);
+    }
+  }
+
+  const rawName = positional.join(' ').trim();
+  if (!rawName) {
+    return {
+      stdout: title('Interactive Project Wizard (lmn new)'),
+      stderr: '',
+      exitCode: 0,
+      meta: {
+        promptType: 'wizard',
+        promptLabel: 'Project name: ',
+        wizard: { step: 'name' },
+      },
+    };
+  }
+
+  const folderName = rawName.replaceAll(' ', '-');
+  if (!safeProjectName(folderName)) {
+    return { stdout: '', stderr: errLine('Use a simple project name without slashes.'), exitCode: 2 };
+  }
+  const target = path.join(PROJECTS_DIR, folderName);
+  if (fs.existsSync(target)) {
+    return { stdout: '', stderr: errLine(`Project already exists: ${formatDisplayPath(target)}`), exitCode: 2 };
+  }
+
+  if (typeFlag && langFlag) {
+    const created = scaffoldProjectFiles({
+      name: folderName,
+      root: PROJECTS_DIR,
+      projectType: typeFlag,
+      language: langFlag,
+      packageName: pkgFlag ?? defaultPackageName(folderName, typeFlag, langFlag),
+      withReadme: readmeFlag ?? true,
+      withGit: gitFlag ?? false,
+      withSrc: srcFlag ?? true,
+      runnable: runnableFlag ?? true,
+    });
+    return {
+      stdout: ok(`Created ${typeFlag} (${langFlag}) project: ${formatDisplayPath(created)}`),
+      stderr: '',
+      exitCode: 0,
+    };
+  }
+
+  return {
+    stdout: `${title(`New Project: ${folderName}`)}\n1) What type of project?`,
+    stderr: '',
+    exitCode: 0,
+    meta: {
+      promptType: 'wizard',
+      promptLabel: 'Project type: ',
+      options: PROJECT_TYPES,
+      wizard: { step: 'type', name: folderName },
+    },
+  };
+}
+
+export async function advanceWizardStep(
+  wizard: WizardState,
+  answer: string,
+): Promise<CommandResult> {
+  const started = Date.now();
+  const trimmed = answer.trim();
+
+  const finish = (
+    stdout: string,
+    stderr: string,
+    exitCode: number,
+    meta?: CommandResult['meta'],
+  ): CommandResult => ({
+    stdout,
+    stderr,
+    exitCode,
+    command: trimmed || '(default)',
+    durationMs: Date.now() - started,
+    meta,
+  });
+
+  if (wizard.step === 'name') {
+    if (!trimmed) return finish('Cancelled.', '', 130);
+    const folderName = trimmed.replaceAll(' ', '-');
+    if (!safeProjectName(folderName)) {
+      return finish('', errLine('Invalid project name.'), 2);
+    }
+    if (fs.existsSync(path.join(PROJECTS_DIR, folderName))) {
+      return finish('', errLine(`Project already exists: ~/Projects/${folderName}`), 2);
+    }
+    return finish(`1) What type of project for '${folderName}'?`, '', 0, {
+      promptType: 'wizard',
+      promptLabel: 'Project type: ',
+      options: PROJECT_TYPES,
+      wizard: { ...wizard, step: 'type', name: folderName },
+    });
+  }
+
+  if (wizard.step === 'type') {
+    let chosen = PROJECT_TYPES[0];
+    if (trimmed) {
+      const idx = Number.parseInt(trimmed, 10) - 1;
+      const byNum = !Number.isNaN(idx) ? PROJECT_TYPES[idx] : undefined;
+      const byName = PROJECT_TYPES.find((t) => t.toLowerCase() === trimmed.toLowerCase());
+      if (!byNum && !byName) {
+        return finish('', errLine(`Choose one of: ${PROJECT_TYPES.join(', ')}`), 2);
+      }
+      chosen = byNum ?? byName!;
+    }
+    const langs = LANGUAGES_BY_TYPE[chosen] ?? ['Python'];
+    return finish(`2) Choose language / stack for ${chosen}:`, '', 0, {
+      promptType: 'wizard',
+      promptLabel: 'Language / Stack: ',
+      options: langs,
+      wizard: { ...wizard, step: 'lang', projectType: chosen },
+    });
+  }
+
+  if (wizard.step === 'lang') {
+    const langs = LANGUAGES_BY_TYPE[wizard.projectType ?? 'Script'] ?? ['Python'];
+    let chosen = langs[0];
+    if (trimmed) {
+      const idx = Number.parseInt(trimmed, 10) - 1;
+      const byNum = !Number.isNaN(idx) ? langs[idx] : undefined;
+      const byName = langs.find((l) => l.toLowerCase() === trimmed.toLowerCase());
+      if (!byNum && !byName) {
+        return finish('', errLine(`Choose one of: ${langs.join(', ')}`), 2);
+      }
+      chosen = byNum ?? byName!;
+    }
+    const defPkg = defaultPackageName(wizard.name ?? 'app', wizard.projectType ?? 'Script', chosen);
+    return finish(`3) Package / module name (default: ${defPkg}):`, '', 0, {
+      promptType: 'wizard',
+      promptLabel: `Package [${defPkg}]: `,
+      defaultValue: defPkg,
+      wizard: { ...wizard, step: 'pkg', language: chosen },
+    });
+  }
+
+  if (wizard.step === 'pkg') {
+    const defPkg = defaultPackageName(
+      wizard.name ?? 'app',
+      wizard.projectType ?? 'Script',
+      wizard.language ?? 'Python',
+    );
+    const pkg = trimmed || defPkg;
+    return finish('4) Include README.md?', '', 0, {
+      promptType: 'wizard',
+      promptLabel: 'Include README.md? [Y/n]: ',
+      options: ['Yes', 'No'],
+      wizard: { ...wizard, step: 'readme', packageName: pkg },
+    });
+  }
+
+  if (wizard.step === 'readme') {
+    const yes = !trimmed || ['y', 'yes', '1', 'true'].includes(trimmed.toLowerCase());
+    return finish('5) Initialize Git repository (git init)?', '', 0, {
+      promptType: 'wizard',
+      promptLabel: 'Git init? [Y/n]: ',
+      options: ['Yes', 'No'],
+      wizard: { ...wizard, step: 'git', withReadme: yes },
+    });
+  }
+
+  if (wizard.step === 'git') {
+    const yes = !trimmed || ['y', 'yes', '1', 'true'].includes(trimmed.toLowerCase());
+    return finish('6) Create src/ folder?', '', 0, {
+      promptType: 'wizard',
+      promptLabel: 'Create src/? [Y/n]: ',
+      options: ['Yes', 'No'],
+      wizard: { ...wizard, step: 'src', withGit: yes },
+    });
+  }
+
+  if (wizard.step === 'src') {
+    const yes = !trimmed || ['y', 'yes', '1', 'true'].includes(trimmed.toLowerCase());
+    return finish('7) Generate runnable starter files?', '', 0, {
+      promptType: 'wizard',
+      promptLabel: 'Runnable starter? [Y/n]: ',
+      options: ['Yes', 'No'],
+      wizard: { ...wizard, step: 'runnable', withSrc: yes },
+    });
+  }
+
+  const runnable = !trimmed || ['y', 'yes', '1', 'true'].includes(trimmed.toLowerCase());
+  const created = scaffoldProjectFiles({
+    name: wizard.name ?? 'MyApp',
+    root: PROJECTS_DIR,
+    projectType: wizard.projectType ?? 'Script',
+    language: wizard.language ?? 'Python',
+    packageName: wizard.packageName ?? 'my_app',
+    withReadme: wizard.withReadme ?? true,
+    withGit: wizard.withGit ?? true,
+    withSrc: wizard.withSrc ?? true,
+    runnable,
+  });
+
+  if (wizard.withGit) {
+    const gitBin = await whichExecutable('git');
+    if (gitBin) {
+      await execFileAsync('git', ['init', '-q'], { cwd: created, timeout: 4000 }).catch(() => {});
+    }
+  }
+
+  return finish(
+    `${ok(`Created ${wizard.projectType} (${wizard.language}) project: ${formatDisplayPath(created)}`)}\nInspect files with: lmn tree ${formatDisplayPath(created)}`,
+    '',
+    0,
+  );
+}
+
+function cmdProjects(args: string[]): { stdout: string; stderr: string; exitCode: number } {
+  const dir = args[0] ? expandPath(args[0]) : PROJECTS_DIR;
+  if (!isWithinAllowedRoots(dir)) {
+    return { stdout: '', stderr: errLine('Access outside workspace and Lmn home is restricted.'), exitCode: 2 };
+  }
+  const lines = [title(`Projects: ${formatDisplayPath(dir)}`)];
+  if (!fs.existsSync(dir)) {
+    lines.push('No projects folder yet. Create one with: lmn new MyProject');
+    return { stdout: lines.join('\n'), stderr: '', exitCode: 0 };
+  }
+  if (!fs.statSync(dir).isDirectory()) {
+    return { stdout: '', stderr: errLine(`Not a directory: ${formatDisplayPath(dir)}`), exitCode: 2 };
+  }
+  const entries = fs.readdirSync(dir, { withFileTypes: true }).sort((a, b) => {
+    if (a.isDirectory() !== b.isDirectory()) return a.isDirectory() ? -1 : 1;
+    return a.name.toLowerCase().localeCompare(b.name.toLowerCase());
+  });
+  if (entries.length === 0) {
+    lines.push('The folder is empty.');
+    lines.push('Start the interactive wizard with: lmn new MyApp');
+    return { stdout: lines.join('\n'), stderr: '', exitCode: 0 };
+  }
+  for (const entry of entries) {
+    const marker = entry.isDirectory() ? '[DIR] ' : '[FILE]';
+    lines.push(`${marker.padEnd(7, ' ')} ${entry.name}`);
+  }
+  return { stdout: lines.join('\n'), stderr: '', exitCode: 0 };
+}
+
+function cmdProjectOpen(args: string[]): { stdout: string; stderr: string; exitCode: number } {
+  const name = args[0];
+  if (!name || !safeProjectName(name)) {
+    return { stdout: '', stderr: errLine('Usage: lmn project open <name>'), exitCode: 2 };
+  }
+  const target = path.join(PROJECTS_DIR, name);
+  if (!fs.existsSync(target)) {
+    return { stdout: '', stderr: errLine(`Project not found: ~/Projects/${name}`), exitCode: 2 };
+  }
+  return cmdTree([formatDisplayPath(target), '--depth', '2']);
+}
+
+function cmdProjectRename(args: string[]): { stdout: string; stderr: string; exitCode: number } {
+  const [oldName, newName] = args;
+  if (!oldName || !newName || !safeProjectName(oldName) || !safeProjectName(newName)) {
+    return { stdout: '', stderr: errLine('Usage: lmn project rename <old> <new>'), exitCode: 2 };
+  }
+  const src = path.join(PROJECTS_DIR, oldName);
+  const dst = path.join(PROJECTS_DIR, newName);
+  if (!fs.existsSync(src)) return { stdout: '', stderr: errLine(`Project not found: ${oldName}`), exitCode: 2 };
+  if (fs.existsSync(dst)) return { stdout: '', stderr: errLine(`Target already exists: ${newName}`), exitCode: 2 };
+  fs.renameSync(src, dst);
+  return { stdout: ok(`Renamed project: ${oldName} -> ${newName}`), stderr: '', exitCode: 0 };
+}
+
+function cmdProjectDelete(args: string[]): { stdout: string; stderr: string; exitCode: number } {
+  const name = args.find((a) => !a.startsWith('-'));
+  if (!name || !safeProjectName(name)) {
+    return { stdout: '', stderr: errLine('Usage: lmn project delete <name> -y'), exitCode: 2 };
+  }
+  const target = path.join(PROJECTS_DIR, name);
+  if (!fs.existsSync(target)) return { stdout: '', stderr: errLine(`Project not found: ${name}`), exitCode: 2 };
+  fs.rmSync(target, { recursive: true, force: true });
+  return { stdout: ok(`Deleted project: ${name}`), stderr: '', exitCode: 0 };
+}
+
+function cmdProjectSearch(args: string[]): { stdout: string; stderr: string; exitCode: number } {
+  const query = (args[0] ?? '').toLowerCase();
+  if (!query) return { stdout: '', stderr: errLine('Usage: lmn project search <query>'), exitCode: 2 };
+  const lines = [title(`Searching projects for '${args[0]}'`)];
+  if (!fs.existsSync(PROJECTS_DIR)) {
+    lines.push('No projects folder yet.');
+    return { stdout: lines.join('\n'), stderr: '', exitCode: 0 };
+  }
+  const matches = fs.readdirSync(PROJECTS_DIR).filter((name) => name.toLowerCase().includes(query));
+  if (matches.length === 0) lines.push('No matching projects found.');
+  else matches.forEach((m) => lines.push(`  [DIR] ${m}  (~/Projects/${m})`));
+  return { stdout: lines.join('\n'), stderr: '', exitCode: 0 };
+}
+
+function cmdCreateLegacy(args: string[]): {
+  stdout: string;
+  stderr: string;
+  exitCode: number;
+  meta?: CommandResult['meta'];
+} {
+  const name = args[0];
+  if (!name) {
+    return {
+      stdout: '',
+      stderr: '',
+      exitCode: 0,
+      meta: { promptType: 'create-name', promptLabel: 'Project name: ' },
+    };
+  }
+  if (!safeProjectName(name)) {
+    return { stdout: '', stderr: errLine('Use a simple folder name without slashes.'), exitCode: 2 };
+  }
+  const kind = args[1] ?? 'basic';
+  const target = path.join(PROJECTS_DIR, name);
+  if (fs.existsSync(target)) {
+    return { stdout: '', stderr: errLine(`Project already exists: ${formatDisplayPath(target)}`), exitCode: 2 };
+  }
+  const ptype = kind === 'web' ? 'Website' : 'Script';
+  const lang = kind === 'web' ? 'HTML/CSS/JS' : 'Python';
+  scaffoldProjectFiles({
+    name,
+    root: PROJECTS_DIR,
+    projectType: ptype,
+    language: lang,
+    packageName: defaultPackageName(name, ptype, lang),
+    withReadme: true,
+    withGit: false,
+    withSrc: true,
+    runnable: kind !== 'basic',
+  });
+  return { stdout: ok(`Created ${kind} project: ${formatDisplayPath(target)}`), stderr: '', exitCode: 0 };
+}
+
+function cmdClean(args: string[]): {
+  stdout: string;
+  stderr: string;
+  exitCode: number;
+  meta?: CommandResult['meta'];
+} {
+  const skipConfirm = args.includes('-y') || args.includes('--yes');
+  const lines = [title('Lmn Tool cache cleanup')];
+  if (!fs.existsSync(CACHE_DIR)) {
+    lines.push("Nothing to clean. Lmn Tool's own cache folder does not exist.");
+    return { stdout: lines.join('\n'), stderr: '', exitCode: 0 };
+  }
+  if (!skipConfirm) {
+    return {
+      stdout: `${lines.join('\n')}\nTarget: ${formatDisplayPath(CACHE_DIR)}`,
+      stderr: '',
+      exitCode: 0,
+      meta: { promptType: 'clean-confirm', promptLabel: 'Delete only this Lmn Tool cache? [y/N]: ' },
+    };
+  }
+  fs.rmSync(CACHE_DIR, { recursive: true, force: true });
+  lines.push(ok('Lmn Tool cache removed.'));
+  return { stdout: lines.join('\n'), stderr: '', exitCode: 0 };
+}
+
+async function cmdGit(args: string[]): Promise<{ stdout: string; stderr: string; exitCode: number }> {
+  const gitPath = await whichExecutable('git');
+  if (!gitPath) {
+    return { stdout: '', stderr: errLine('Git is not installed.'), exitCode: 127 };
+  }
+  const gitArgs = args.length > 0 ? args : ['status'];
+  const allowed = new Set(['status', 'log', 'branch', 'diff', 'show', 'rev-parse', 'tag', 'remote', '--version']);
+  if (!allowed.has(gitArgs[0])) {
+    return {
+      stdout: '',
+      stderr: errLine(`Git subcommand '${gitArgs[0]}' is restricted in web sandbox. Allowed: status, log, branch, diff, show, rev-parse, tag, remote`),
+      exitCode: 2,
+    };
+  }
+  try {
+    const res = await execFileAsync('git', gitArgs, { cwd: process.cwd(), timeout: 8000 });
+    return { stdout: res.stdout.trimEnd(), stderr: res.stderr.trimEnd(), exitCode: 0 };
+  } catch (err: unknown) {
+    const execErr = err as { stdout?: string; stderr?: string; code?: number };
+    return {
+      stdout: (execErr.stdout || '').trimEnd(),
+      stderr: (execErr.stderr || '').trimEnd(),
+      exitCode: typeof execErr.code === 'number' ? execErr.code : 1,
+    };
+  }
+}
+
+async function cmdGithub(sub: string, args: string[]): Promise<{ stdout: string; stderr: string; exitCode: number }> {
+  if (sub === 'status') {
+    const res = await cmdGit(['status', '-sb']);
+    if (res.exitCode !== 0) return res;
+    const rem = await cmdGit(['remote', '-v']);
+    return {
+      stdout: `${title('Git repository status')}\n${res.stdout}${rem.stdout ? `\n\nRemotes:\n${rem.stdout}` : ''}`,
+      stderr: res.stderr,
+      exitCode: 0,
+    };
+  }
+  if (sub === 'clone') {
+    const repo = args[0];
+    if (!repo) return { stdout: '', stderr: errLine('Usage: lmn github clone <owner/repo|url> [dest]'), exitCode: 2 };
+    const normalized = repo.startsWith('http') || repo.startsWith('git@') ? repo : `https://github.com/${repo}.git`;
+    return {
+      stdout: `${title('GitHub clone')}\nRepository: ${normalized}\n${warn('Networked git clone into workspace is disabled in web preview; run this command on Termux/Linux.')}`,
+      stderr: '',
+      exitCode: 0,
+    };
+  }
+  if (['pull', 'push', 'sync', 'release'].includes(sub)) {
+    return {
+      stdout: `${title(`GitHub ${sub}`)}\n${warn(`Remote mutation ('git ${sub}') requires your local SSH/HTTPS credentials; run on Termux/Linux.`)}`,
+      stderr: '',
+      exitCode: 0,
+    };
+  }
+  return showHelp('github');
+}
+
+async function cmdAndroid(sub: string, args: string[]): Promise<{ stdout: string; stderr: string; exitCode: number }> {
+  if (sub === 'apk') {
+    const raw = args[0] ?? '.';
+    const root = expandPath(raw);
+    if (!isWithinAllowedRoots(root) || !fs.existsSync(root)) {
+      return { stdout: '', stderr: errLine(`Invalid path: ${raw}`), exitCode: 2 };
+    }
+    const apks: string[] = [];
+    const walk = (dir: string) => {
+      for (const item of fs.readdirSync(dir, { withFileTypes: true })) {
+        if (item.name === 'node_modules' || item.name === '.git') continue;
+        const full = path.join(dir, item.name);
+        if (item.isDirectory()) walk(full);
+        else if (item.isFile() && item.name.endsWith('.apk')) {
+          apks.push(`${humanBytes(fs.statSync(full).size).padStart(10, ' ')}  ${formatDisplayPath(full)}`);
+        }
+      }
+    };
+    walk(root);
+    return {
+      stdout: `${title(`Scanning APKs in ${formatDisplayPath(root)}`)}\n${
+        apks.length > 0 ? apks.join('\n') : warn('No .apk files found. Build one with: lmn android build')
+      }`,
+      stderr: '',
+      exitCode: 0,
+    };
+  }
+  if (sub === 'adb') {
+    const adbPath = await whichExecutable('adb');
+    if (!adbPath) {
+      return {
+        stdout: '',
+        stderr: errLine('adb is not installed in this container. On Termux: pkg install android-tools'),
+        exitCode: 127,
+      };
+    }
+    try {
+      const res = await execFileAsync('adb', args.length ? args : ['devices'], { timeout: 5000 });
+      return { stdout: res.stdout.trimEnd(), stderr: res.stderr.trimEnd(), exitCode: 0 };
+    } catch (e: unknown) {
+      const msg = e instanceof Error ? e.message : String(e);
+      return { stdout: '', stderr: errLine(`adb failed: ${msg}`), exitCode: 1 };
+    }
+  }
+  if (sub === 'build' || sub === 'gradle') {
+    const gradlew = path.join(process.cwd(), 'gradlew');
+    const hasGradle = fs.existsSync(gradlew) || Boolean(await whichExecutable('gradle'));
+    if (!hasGradle) {
+      return {
+        stdout: '',
+        stderr: errLine('Neither ./gradlew nor system gradle was found in this environment.'),
+        exitCode: 127,
+      };
+    }
+    return { stdout: ok(`Gradle ready. Run './gradlew ${args[0] ?? 'assembleDebug'}' inside an Android project.`), stderr: '', exitCode: 0 };
+  }
+  if (sub === 'sign') {
+    return {
+      stdout: '',
+      stderr: errLine('apksigner is not installed in this container. Use Android build-tools on Termux/Linux.'),
+      exitCode: 127,
+    };
+  }
+  return showHelp('android');
+}
+
+async function cmdAi(sub: string, args: string[]): Promise<{ stdout: string; stderr: string; exitCode: number }> {
+  const cfg = loadConfig();
+  const readInput = (raw: string): { content: string; isFile: boolean } => {
+    const resolved = expandPath(raw);
+    if (isWithinAllowedRoots(resolved) && fs.existsSync(resolved) && fs.statSync(resolved).isFile()) {
+      const text = fs.readFileSync(resolved, 'utf-8');
+      return { content: `File: ${formatDisplayPath(resolved)}\n\n${text.slice(0, 14_000)}`, isFile: true };
+    }
+    return { content: raw, isFile: false };
+  };
+
+  try {
+    if (sub === 'ask') {
+      const prompt = args.join(' ').trim();
+      if (!prompt) return { stdout: '', stderr: errLine('Usage: lmn ai ask <prompt>'), exitCode: 2 };
+      const reply = await generateAiText(
+        prompt,
+        'You are a concise, practical Termux and Linux software engineering assistant. Respond in plain terminal-friendly text without excessive markdown.',
+        cfg.ai_model,
+      );
+      return { stdout: `${title('Lmn AI • ask')}\n${reply}`, stderr: '', exitCode: 0 };
+    }
+    if (sub === 'explain') {
+      const raw = args.join(' ').trim();
+      if (!raw) return { stdout: '', stderr: errLine('Usage: lmn ai explain <file|snippet>'), exitCode: 2 };
+      const { content, isFile } = readInput(raw);
+      const reply = await generateAiText(
+        `Explain clearly what this does, key parts, and gotchas:\n\n${content}`,
+        'Explain code and commands concisely for developers in a terminal.',
+        cfg.ai_model,
+      );
+      return { stdout: `${title(`Lmn AI • explain (${isFile ? 'file' : 'snippet'})`)}\n${reply}`, stderr: '', exitCode: 0 };
+    }
+    if (sub === 'review') {
+      const raw = args.join(' ').trim();
+      if (!raw) return { stdout: '', stderr: errLine('Usage: lmn ai review <file|snippet>'), exitCode: 2 };
+      const { content } = readInput(raw);
+      const reply = await generateAiText(
+        `Review this for bugs, edge cases, security issues, and improvements:\n\n${content}`,
+        'You are a senior code reviewer. Be direct, prioritized, and concise.',
+        cfg.ai_model,
+      );
+      return { stdout: `${title('Lmn AI • review')}\n${reply}`, stderr: '', exitCode: 0 };
+    }
+    if (sub === 'fix') {
+      const raw = args.join(' ').trim();
+      if (!raw) return { stdout: '', stderr: errLine('Usage: lmn ai fix <file|error>'), exitCode: 2 };
+      const { content } = readInput(raw);
+      const reply = await generateAiText(
+        `Diagnose the issue and provide a concrete minimal fix:\n\n${content}`,
+        'You are a debugging specialist. Provide exact root cause and fix.',
+        cfg.ai_model,
+      );
+      return { stdout: `${title('Lmn AI • fix')}\n${reply}`, stderr: '', exitCode: 0 };
+    }
+    if (sub === 'commit') {
+      const diffRes = await cmdGit(['diff']);
+      const diff = diffRes.stdout.trim();
+      if (!diff) {
+        return { stdout: `${title('Lmn AI • commit')}\n${warn('No unstaged/staged git diff found in workspace.')}`, stderr: '', exitCode: 0 };
+      }
+      const reply = await generateAiText(
+        `Write a single concise Conventional Commit message for this diff:\n\n${diff.slice(0, 12_000)}`,
+        'Return only a single-line conventional commit message.',
+        cfg.ai_model,
+      );
+      return { stdout: `${title('Lmn AI • commit message')}\n${reply}`, stderr: '', exitCode: 0 };
+    }
+    return showHelp('ai');
+  } catch (err: unknown) {
+    const msg = err instanceof Error ? err.message : String(err);
+    return { stdout: '', stderr: errLine(`AI error: ${msg}`), exitCode: 1 };
+  }
+}
+
+async function cmdPackage(sub: string, args: string[]): Promise<{ stdout: string; stderr: string; exitCode: number }> {
+  const pkgJsonPath = path.join(process.cwd(), 'package.json');
+  if (sub === 'list') {
+    const lines = [title('Installed packages (workspace npm)')];
+    if (fs.existsSync(pkgJsonPath)) {
+      const pkg = JSON.parse(fs.readFileSync(pkgJsonPath, 'utf-8')) as {
+        dependencies?: Record<string, string>;
+        devDependencies?: Record<string, string>;
+      };
+      for (const [k, v] of Object.entries(pkg.dependencies ?? {})) {
+        lines.push(`  ${paint(k.padEnd(26, ' '), '32')} ${v}`);
+      }
+      for (const [k, v] of Object.entries(pkg.devDependencies ?? {})) {
+        lines.push(`  ${paint(k.padEnd(26, ' '), '36')} ${v} (dev)`);
+      }
+    }
+    return { stdout: lines.join('\n'), stderr: '', exitCode: 0 };
+  }
+  if (sub === 'search') {
+    const query = args[0];
+    if (!query) return { stdout: '', stderr: errLine('Usage: lmn pkg search <query>'), exitCode: 2 };
+    const lines = [title(`Package search: ${query}`)];
+    lines.push(`On Termux: pkg search ${query}`);
+    lines.push(`On Debian/Ubuntu: apt-cache search ${query}`);
+    return { stdout: lines.join('\n'), stderr: '', exitCode: 0 };
+  }
+  if (['install', 'uninstall', 'update'].includes(sub)) {
+    const target = args.join(' ');
+    return {
+      stdout: `${title(`Package manager (${sub})`)}\n${warn(
+        `System package mutations ('pkg ${sub}${target ? ` ${target}` : ''}') run directly on your Termux/Linux device.`,
+      )}`,
+      stderr: '',
+      exitCode: 0,
+    };
+  }
+  return showHelp('package');
+}
+
+// Pure Node.js CRC32 + PKZIP builder
+const CRC_TABLE = (() => {
+  const table = new Uint32Array(256);
+  for (let n = 0; n < 256; n += 1) {
+    let c = n;
+    for (let k = 0; k < 8; k += 1) c = c & 1 ? 0xedb88320 ^ (c >>> 1) : c >>> 1;
+    table[n] = c >>> 0;
+  }
+  return table;
+})();
+
+function crc32(buf: Buffer): number {
+  let c = 0xffffffff;
+  for (let i = 0; i < buf.length; i += 1) c = CRC_TABLE[(c ^ buf[i]) & 0xff] ^ (c >>> 8);
+  return (c ^ 0xffffffff) >>> 0;
+}
+
+function buildZipBuffer(entries: Array<{ name: string; data: Buffer }>): Buffer {
+  const localParts: Buffer[] = [];
+  const centralParts: Buffer[] = [];
+  let offset = 0;
+  const now = new Date();
+  const dosTime = ((now.getHours() & 0x1f) << 11) | ((now.getMinutes() & 0x3f) << 5) | ((now.getSeconds() >> 1) & 0x1f);
+  const dosDate = (((Math.max(1980, now.getFullYear()) - 1980) & 0x7f) << 9) | (((now.getMonth() + 1) & 0x0f) << 5) | (now.getDate() & 0x1f);
+
+  for (const entry of entries) {
+    const nameBuf = Buffer.from(entry.name.replaceAll('\\', '/'), 'utf-8');
+    const compressed = zlib.deflateRawSync(entry.data, { level: 6 });
+    const sum = crc32(entry.data);
+
+    const localHeader = Buffer.alloc(30);
+    localHeader.writeUInt32LE(0x04034b50, 0);
+    localHeader.writeUInt16LE(20, 4);
+    localHeader.writeUInt16LE(0x0800, 6);
+    localHeader.writeUInt16LE(8, 8);
+    localHeader.writeUInt16LE(dosTime, 10);
+    localHeader.writeUInt16LE(dosDate, 12);
+    localHeader.writeUInt32LE(sum, 14);
+    localHeader.writeUInt32LE(compressed.length, 18);
+    localHeader.writeUInt32LE(entry.data.length, 22);
+    localHeader.writeUInt16LE(nameBuf.length, 26);
+    localHeader.writeUInt16LE(0, 28);
+    localParts.push(localHeader, nameBuf, compressed);
+
+    const centralHeader = Buffer.alloc(46);
+    centralHeader.writeUInt32LE(0x02014b50, 0);
+    centralHeader.writeUInt16LE(20, 4);
+    centralHeader.writeUInt16LE(20, 6);
+    centralHeader.writeUInt16LE(0x0800, 8);
+    centralHeader.writeUInt16LE(8, 10);
+    centralHeader.writeUInt16LE(dosTime, 12);
+    centralHeader.writeUInt16LE(dosDate, 14);
+    centralHeader.writeUInt32LE(sum, 16);
+    centralHeader.writeUInt32LE(compressed.length, 20);
+    centralHeader.writeUInt32LE(entry.data.length, 24);
+    centralHeader.writeUInt16LE(nameBuf.length, 28);
+    centralHeader.writeUInt32LE(offset, 42);
+    centralParts.push(centralHeader, nameBuf);
+    offset += localHeader.length + nameBuf.length + compressed.length;
+  }
+
+  const centralDir = Buffer.concat(centralParts);
+  const endRecord = Buffer.alloc(22);
+  endRecord.writeUInt32LE(0x06054b50, 0);
+  endRecord.writeUInt16LE(entries.length, 8);
+  endRecord.writeUInt16LE(entries.length, 10);
+  endRecord.writeUInt32LE(centralDir.length, 12);
+  endRecord.writeUInt32LE(offset, 16);
+  return Buffer.concat([...localParts, centralDir, endRecord]);
+}
+
+function cmdBackup(args: string[]): {
+  stdout: string;
+  stderr: string;
+  exitCode: number;
+  meta?: CommandResult['meta'];
+} {
+  const rawArg = args[0];
+  if (!rawArg) return { stdout: '', stderr: errLine('Usage: lmn backup <path>'), exitCode: 2 };
+  const source = expandPath(rawArg);
+  if (!isWithinAllowedRoots(source)) {
+    return { stdout: '', stderr: errLine('Backup source must be inside ~/Projects, ~, or workspace.'), exitCode: 2 };
+  }
+  if (!fs.existsSync(source)) {
+    return { stdout: '', stderr: errLine(`Source does not exist: ${formatDisplayPath(source)}`), exitCode: 2 };
+  }
+  try {
+    fs.mkdirSync(BACKUPS_DIR, { recursive: true });
+    const now = new Date();
+    const pad = (n: number) => String(n).padStart(2, '0');
+    const stamp = `${now.getFullYear()}${pad(now.getMonth() + 1)}${pad(now.getDate())}_${pad(now.getHours())}${pad(now.getMinutes())}${pad(now.getSeconds())}`;
+    const safeName = path.basename(source) || 'root';
+    const filename = `${safeName}_${stamp}.zip`;
+    const destination = path.join(BACKUPS_DIR, filename);
+
+    const entries: Array<{ name: string; data: Buffer }> = [];
+    const ignored = new Set(['.git', '__pycache__', '.venv', 'node_modules']);
+    const stat = fs.statSync(source);
+    if (stat.isFile()) {
+      entries.push({ name: path.basename(source), data: fs.readFileSync(source) });
+    } else {
+      const walk = (dir: string) => {
+        for (const item of fs.readdirSync(dir, { withFileTypes: true })) {
+          if (item.isSymbolicLink() || ignored.has(item.name)) continue;
+          const full = path.join(dir, item.name);
+          if (item.isDirectory()) walk(full);
+          else if (item.isFile()) entries.push({ name: path.join(safeName, path.relative(source, full)), data: fs.readFileSync(full) });
+        }
+      };
+      walk(source);
+    }
+
+    const zipBuf = buildZipBuffer(entries);
+    fs.writeFileSync(destination, zipBuf);
+    return {
+      stdout: `${ok(`Backup created: ${formatDisplayPath(destination)}`)}\nSize: ${humanBytes(zipBuf.length)} (${entries.length} file${entries.length === 1 ? '' : 's'})`,
+      stderr: '',
+      exitCode: 0,
+      meta: { backupFile: filename },
+    };
+  } catch (exc: unknown) {
+    const msg = exc instanceof Error ? exc.message : String(exc);
+    return { stdout: '', stderr: errLine(`Backup failed: ${msg}`), exitCode: 1 };
+  }
+}
+
+function cmdNotes(args: string[]): {
+  stdout: string;
+  stderr: string;
+  exitCode: number;
+  meta?: CommandResult['meta'];
+} {
+  fs.mkdirSync(DATA_DIR, { recursive: true });
+  const skipConfirm = args.includes('-y') || args.includes('--yes');
+  const filtered = args.filter((a) => a !== '-y' && a !== '--yes');
+  const first = filtered[0];
+  const validActions = new Set(['add', 'list', 'search', 'clear']);
+  const action = first && validActions.has(first) ? first : 'add';
+  const textParts = first && validActions.has(first) ? filtered.slice(1) : filtered;
+
+  if (action === 'add') {
+    const content = textParts.join(' ').trim();
+    if (!content) {
+      return { stdout: '', stderr: '', exitCode: 0, meta: { promptType: 'notes-add', promptLabel: 'Note: ' } };
+    }
+    const now = new Date();
+    const pad = (n: number) => String(n).padStart(2, '0');
+    const stamp = `${now.getFullYear()}-${pad(now.getMonth() + 1)}-${pad(now.getDate())} ${pad(now.getHours())}:${pad(now.getMinutes())}:${pad(now.getSeconds())}`;
+    fs.appendFileSync(NOTES_FILE, `[${stamp}] ${content}\n`, 'utf-8');
+    return { stdout: ok('Note saved.'), stderr: '', exitCode: 0 };
+  }
+  if (action === 'list') {
+    if (!fs.existsSync(NOTES_FILE)) return { stdout: 'No notes yet. Add one with: lmn notes add Your note', stderr: '', exitCode: 0 };
+    const lines = fs.readFileSync(NOTES_FILE, 'utf-8').split(/\r?\n/).filter(Boolean);
+    return {
+      stdout: lines.length ? lines.map((l, i) => `${String(i + 1).padStart(3, ' ')}. ${l}`).join('\n') : 'No notes yet.',
+      stderr: '',
+      exitCode: 0,
+    };
+  }
+  if (action === 'search') {
+    const keyword = textParts.join(' ').trim();
+    if (!keyword) return { stdout: '', stderr: errLine('Usage: lmn notes search KEYWORD'), exitCode: 2 };
+    if (!fs.existsSync(NOTES_FILE)) return { stdout: 'No notes found.', stderr: '', exitCode: 0 };
+    const matches = fs.readFileSync(NOTES_FILE, 'utf-8').split(/\r?\n/).filter((l) => l && l.toLowerCase().includes(keyword.toLowerCase()));
+    return { stdout: matches.length ? matches.join('\n') : 'No matching notes.', stderr: '', exitCode: 0 };
+  }
+  if (action === 'clear') {
+    if (!fs.existsSync(NOTES_FILE)) return { stdout: 'No notes to clear.', stderr: '', exitCode: 0 };
+    if (!skipConfirm) {
+      return { stdout: '', stderr: '', exitCode: 0, meta: { promptType: 'notes-clear-confirm', promptLabel: 'Delete all Lmn notes? [y/N]: ' } };
+    }
+    fs.rmSync(NOTES_FILE, { force: true });
+    return { stdout: ok('Notes cleared.'), stderr: '', exitCode: 0 };
+  }
+  return { stdout: '', stderr: errLine('Unknown notes action.'), exitCode: 2 };
+}
+
+function cmdTimer(args: string[]): { stdout: string; stderr: string; exitCode: number; meta?: CommandResult['meta'] } {
+  if (!args[0]) return { stdout: '', stderr: errLine('Usage: lmn timer <seconds>'), exitCode: 2 };
+  const seconds = Number.parseInt(args[0], 10);
+  if (Number.isNaN(seconds) || seconds < 0 || seconds > 86400) {
+    return { stdout: '', stderr: errLine('Timer duration must be between 0 and 86400 seconds.'), exitCode: 2 };
+  }
+  if (seconds === 0) return { stdout: 'Timer finished!', stderr: '', exitCode: 0 };
+  return { stdout: '', stderr: '', exitCode: 0, meta: { timerSeconds: seconds } };
+}
+
+function cmdRandom(args: string[]): { stdout: string; stderr: string; exitCode: number } {
+  const min = args[0] !== undefined ? Number.parseInt(args[0], 10) : 1;
+  const max = args[1] !== undefined ? Number.parseInt(args[1], 10) : 100;
+  if (Number.isNaN(min) || Number.isNaN(max) || min > max) {
+    return { stdout: '', stderr: errLine('Usage: lmn random [min] [max] (with min <= max)'), exitCode: 2 };
+  }
+  return { stdout: String(crypto.randomInt(min, max + 1)), stderr: '', exitCode: 0 };
+}
+
+function cmdSize(args: string[]): { stdout: string; stderr: string; exitCode: number } {
+  if (!args[0]) return { stdout: '', stderr: errLine('Usage: lmn size <path>'), exitCode: 2 };
+  const target = expandPath(args[0]);
+  if (!isWithinAllowedRoots(target) || !fs.existsSync(target)) {
+    return { stdout: '', stderr: errLine(`Path not found or restricted: ${args[0]}`), exitCode: 2 };
+  }
+  let total = 0;
+  let fileCount = 0;
+  const stat = fs.lstatSync(target);
+  if (stat.isFile()) {
+    total = stat.size;
+    fileCount = 1;
+  } else if (stat.isDirectory()) {
+    const walk = (dir: string) => {
+      for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
+        if (entry.isSymbolicLink() || entry.name === 'node_modules') continue;
+        const full = path.join(dir, entry.name);
+        if (entry.isDirectory()) walk(full);
+        else if (entry.isFile()) {
+          total += fs.statSync(full).size;
+          fileCount += 1;
+        }
+      }
+    };
+    walk(target);
+  }
+  return {
+    stdout: `Path  : ${formatDisplayPath(target)}\nFiles : ${fileCount}\nSize  : ${humanBytes(total)}`,
+    stderr: '',
+    exitCode: 0,
+  };
+}
+
+function cmdTree(args: string[]): { stdout: string; stderr: string; exitCode: number } {
+  let pathArg = '.';
+  let maxDepth = 3;
+  let limit = 300;
+  for (let i = 0; i < args.length; i += 1) {
+    if (args[i] === '--depth' && i + 1 < args.length) maxDepth = Math.max(0, Number.parseInt(args[++i], 10) || 3);
+    else if (args[i] === '--limit' && i + 1 < args.length) limit = Math.max(1, Number.parseInt(args[++i], 10) || 300);
+    else if (!args[i].startsWith('-')) pathArg = args[i];
+  }
+  const root = expandPath(pathArg);
+  if (!isWithinAllowedRoots(root) || !fs.existsSync(root) || !fs.statSync(root).isDirectory()) {
+    return { stdout: '', stderr: errLine(`Not a directory: ${pathArg}`), exitCode: 2 };
+  }
+  const lines: string[] = [path.basename(root) || root];
+  let shown = 0;
+  let truncated = false;
+  const walk = (folder: string, prefix: string, depth: number) => {
+    if (depth >= maxDepth || shown >= limit) return;
+    const entries = fs
+      .readdirSync(folder, { withFileTypes: true })
+      .filter((e) => e.name !== 'node_modules')
+      .sort((a, b) => (a.isDirectory() !== b.isDirectory() ? (a.isDirectory() ? -1 : 1) : a.name.localeCompare(b.name)));
+    for (let idx = 0; idx < entries.length; idx += 1) {
+      if (shown >= limit) {
+        truncated = true;
+        return;
+      }
+      const item = entries[idx];
+      const last = idx === entries.length - 1;
+      lines.push(`${prefix}${last ? '└── ' : '├── '}${item.name}${item.isDirectory() ? '/' : ''}`);
+      shown += 1;
+      if (item.isDirectory() && !item.isSymbolicLink()) {
+        walk(path.join(folder, item.name), prefix + (last ? '    ' : '│   '), depth + 1);
+      }
+    }
+  };
+  walk(root, '', 0);
+  if (truncated) lines.push(warn(`Output limited to ${limit} entries.`));
+  return { stdout: lines.join('\n'), stderr: '', exitCode: 0 };
+}
+
+function cmdHash(args: string[]): { stdout: string; stderr: string; exitCode: number } {
+  if (!args[0]) return { stdout: '', stderr: errLine('Usage: lmn hash <path>'), exitCode: 2 };
+  const target = expandPath(args[0]);
+  if (!isWithinAllowedRoots(target) || !fs.existsSync(target) || !fs.statSync(target).isFile()) {
+    return { stdout: '', stderr: errLine(`Not a file: ${args[0]}`), exitCode: 2 };
+  }
+  const digest = crypto.createHash('sha256').update(fs.readFileSync(target)).digest('hex');
+  return { stdout: `SHA256  ${digest}  ${formatDisplayPath(target)}`, stderr: '', exitCode: 0 };
+}
+
+function cmdDate(args: string[]): { stdout: string; stderr: string; exitCode: number } {
+  const isUtc = args.includes('--utc');
+  const now = new Date();
+  const pad = (n: number) => String(n).padStart(2, '0');
+  if (isUtc) {
+    return {
+      stdout: `${now.getUTCFullYear()}-${pad(now.getUTCMonth() + 1)}-${pad(now.getUTCDate())} ${pad(now.getUTCHours())}:${pad(now.getUTCMinutes())}:${pad(now.getUTCSeconds())} UTC`,
+      stderr: '',
+      exitCode: 0,
+    };
+  }
+  const tz = Intl.DateTimeFormat().resolvedOptions().timeZone || 'LOCAL';
+  return {
+    stdout: `${now.getFullYear()}-${pad(now.getMonth() + 1)}-${pad(now.getDate())} ${pad(now.getHours())}:${pad(now.getMinutes())}:${pad(now.getSeconds())} ${tz}`,
+    stderr: '',
+    exitCode: 0,
+  };
+}
+
+function versionTuple(value: string): number[] {
+  if (!/^\d+(?:\.\d+){1,3}$/.test(value)) throw new Error('Invalid version format.');
+  return value.split('.').map((p) => Number.parseInt(p, 10));
+}
+
+function compareVersions(a: number[], b: number[]): number {
+  const len = Math.max(a.length, b.length);
+  for (let i = 0; i < len; i += 1) {
+    const av = a[i] ?? 0;
+    const bv = b[i] ?? 0;
+    if (av !== bv) return av > bv ? 1 : -1;
+  }
+  return 0;
+}
+
+async function cmdUpdate(args: string[]): Promise<{ stdout: string; stderr: string; exitCode: number }> {
+  const checkOnly = args.includes('--check');
+  const lines = [
+    title('Lmn Tool updater'),
+    `Installed version : ${VERSION}`,
+    `Update repository : ${UPDATE_REPO} (${UPDATE_BRANCH})`,
+    'Checking GitHub...',
+  ];
+
+  try {
+    const url = `https://raw.githubusercontent.com/${UPDATE_REPO}/${UPDATE_BRANCH}/version.json`;
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), UPDATE_TIMEOUT_MS);
+    const response = await fetch(url, {
+      headers: { 'User-Agent': `lmn-tool/${VERSION}`, Accept: 'application/json', 'Cache-Control': 'no-cache' },
+      signal: controller.signal,
+    });
+    clearTimeout(timer);
+
+    if (!response.ok) {
+      return { stdout: lines.join('\n'), stderr: errLine(`GitHub returned HTTP ${response.status}`), exitCode: 1 };
+    }
+    const manifest = (await response.json()) as { version?: string; files?: Record<string, string> };
+    const latestVersion = String(manifest.version ?? '').trim();
+    const latestTuple = versionTuple(latestVersion);
+    const currentTuple = versionTuple(VERSION);
+    lines.push(`Latest version    : ${latestVersion}`);
+
+    const cmp = compareVersions(latestTuple, currentTuple);
+    if (cmp === 0) {
+      lines.push(ok('Lmn Tool is already up to date.'));
+      return { stdout: lines.join('\n'), stderr: '', exitCode: 0 };
+    }
+    if (cmp < 0) {
+      lines.push(warn('Remote version is older than the local version.'));
+      return { stdout: lines.join('\n'), stderr: '', exitCode: 0 };
+    }
+    const fileCount = manifest.files ? Object.keys(manifest.files).length : 1;
+    if (checkOnly) {
+      lines.push(ok(`Update available: ${VERSION} -> ${latestVersion} (${fileCount} file(s))`));
+      return { stdout: lines.join('\n'), stderr: '', exitCode: 0 };
+    }
+    lines.push(warn(`Update available (${VERSION} -> ${latestVersion}); run 'lmn update' on Termux/Linux to replace local CLI files with backup.`));
+    return { stdout: lines.join('\n'), stderr: '', exitCode: 0 };
+  } catch (exc: unknown) {
+    const msg = exc instanceof Error ? exc.message : String(exc);
+    return { stdout: lines.join('\n'), stderr: errLine(`Could not check for updates: ${msg}`), exitCode: 1 };
+  }
+}
+
+export async function runLmnCommand(rawInput: string): Promise<CommandResult> {
+  const started = Date.now();
+  ensureSandboxSeeded();
+
+  const trimmed = rawInput.trim();
+  const tokens = tokenizeCommand(trimmed);
+  if (tokens[0] === 'lmn') tokens.shift();
+
+  const cmd = tokens[0]?.toLowerCase() ?? '';
+  const args = tokens.slice(1);
+
+  if (cmd === 'clear' || cmd === 'cls') {
+    return { stdout: '', stderr: '', exitCode: 0, command: trimmed, durationMs: Date.now() - started, meta: { clearScreen: true } };
+  }
+
+  if (!cmd || cmd === 'help' || cmd === '-h' || cmd === '--help') {
+    const res = showHelp(args[0]);
+    return { ...res, command: trimmed || 'lmn help', durationMs: Date.now() - started };
+  }
+
+  let res: { stdout: string; stderr: string; exitCode: number; meta?: CommandResult['meta'] };
+
+  // Group routing
+  if (cmd === 'core') {
+    const sub = args[0]?.toLowerCase();
+    const rest = args.slice(1);
+    if (!sub) res = showHelp('core');
+    else if (sub === 'help') res = showHelp(rest[0]);
+    else if (sub === 'version') res = { stdout: `${APP_NAME} ${VERSION}`, stderr: '', exitCode: 0 };
+    else if (sub === 'update') res = await cmdUpdate(rest);
+    else if (sub === 'doctor') res = await cmdDoctor();
+    else if (sub === 'config') res = cmdConfig(rest);
+    else if (sub === 'self-test') res = await cmdSelfTest();
+    else res = showHelp('core');
+  } else if (cmd === 'project') {
+    const sub = args[0]?.toLowerCase();
+    const rest = args.slice(1);
+    if (!sub) res = showHelp('project');
+    else if (sub === 'new') res = cmdNewStart(rest);
+    else if (sub === 'open') res = cmdProjectOpen(rest);
+    else if (sub === 'list') res = cmdProjects(rest);
+    else if (sub === 'rename') res = cmdProjectRename(rest);
+    else if (sub === 'delete') res = cmdProjectDelete(rest);
+    else if (sub === 'search') res = cmdProjectSearch(rest);
+    else res = showHelp('project');
+  } else if (cmd === 'github') {
+    res = await cmdGithub(args[0]?.toLowerCase() ?? '', args.slice(1));
+  } else if (cmd === 'android') {
+    res = await cmdAndroid(args[0]?.toLowerCase() ?? '', args.slice(1));
+  } else if (cmd === 'ai') {
+    res = await cmdAi(args[0]?.toLowerCase() ?? '', args.slice(1));
+  } else if (cmd === 'pkg' || cmd === 'package') {
+    res = await cmdPackage(args[0]?.toLowerCase() ?? '', args.slice(1));
+  } else if (cmd === 'system') {
+    const sub = args[0]?.toLowerCase();
+    const rest = args.slice(1);
+    if (!sub) res = showHelp('system');
+    else if (sub === 'info') res = cmdInfo();
+    else if (sub === 'cpu') res = cmdCpu();
+    else if (sub === 'ram' || sub === 'memory') res = cmdMemory();
+    else if (sub === 'storage') res = cmdStorage(rest);
+    else if (sub === 'battery') res = await cmdBattery();
+    else if (sub === 'network') res = await cmdNetwork();
+    else res = showHelp('system');
+  } else {
+    // Top-level commands & full v1.x compatibility
+    switch (cmd) {
+      case 'version':
+        res = { stdout: `${APP_NAME} ${VERSION}`, stderr: '', exitCode: 0 };
+        break;
+      case 'update':
+        res = await cmdUpdate(args);
+        break;
+      case 'doctor':
+        res = await cmdDoctor();
+        break;
+      case 'config':
+        res = cmdConfig(args);
+        break;
+      case 'self-test':
+        res = await cmdSelfTest();
+        break;
+      case 'new':
+        res = cmdNewStart(args);
+        break;
+      case 'open':
+        res = cmdProjectOpen(args);
+        break;
+      case 'rename':
+        res = cmdProjectRename(args);
+        break;
+      case 'delete':
+        res = cmdProjectDelete(args);
+        break;
+      case 'search':
+        res = cmdProjectSearch(args);
+        break;
+      case 'projects':
+        res = cmdProjects(args);
+        break;
+      case 'create':
+        res = cmdCreateLegacy(args);
+        break;
+      case 'clone':
+      case 'status':
+      case 'pull':
+      case 'push':
+      case 'sync':
+      case 'release':
+        res = await cmdGithub(cmd, args);
+        break;
+      case 'build':
+      case 'apk':
+      case 'sign':
+      case 'gradle':
+      case 'adb':
+        res = await cmdAndroid(cmd, args);
+        break;
+      case 'ask':
+      case 'explain':
+      case 'review':
+      case 'fix':
+      case 'commit':
+        res = await cmdAi(cmd, args);
+        break;
+      case 'install':
+      case 'uninstall':
+        res = await cmdPackage(cmd, args);
+        break;
+      case 'info':
+        res = cmdInfo();
+        break;
+      case 'cpu':
+        res = cmdCpu();
+        break;
+      case 'ram':
+      case 'memory':
+        res = cmdMemory();
+        break;
+      case 'storage':
+        res = cmdStorage(args);
+        break;
+      case 'battery':
+        res = await cmdBattery();
+        break;
+      case 'network':
+        res = await cmdNetwork();
+        break;
+      case 'clean':
+        res = cmdClean(args);
+        break;
+      case 'git':
+        res = await cmdGit(args);
+        break;
+      case 'backup':
+        res = cmdBackup(args);
+        break;
+      case 'notes':
+        res = cmdNotes(args);
+        break;
+      case 'timer':
+        res = cmdTimer(args);
+        break;
+      case 'random':
+        res = cmdRandom(args);
+        break;
+      case 'size':
+        res = cmdSize(args);
+        break;
+      case 'tree':
+        res = cmdTree(args);
+        break;
+      case 'hash':
+        res = cmdHash(args);
+        break;
+      case 'date':
+        res = cmdDate(args);
+        break;
+      default:
+        res = { stdout: '', stderr: errLine(`Unknown command: '${cmd}'. Run 'lmn help' to see grouped commands.`), exitCode: 2 };
+    }
+  }
+
+  return { ...res, command: trimmed, durationMs: Date.now() - started };
+}
+
+export function getBackupFilePath(filename: string): string | null {
+  const safeName = path.basename(filename);
+  if (!safeName || safeName !== filename || !safeName.endsWith('.zip')) return null;
+  const full = path.join(BACKUPS_DIR, safeName);
+  return fs.existsSync(full) ? full : null;
+}
+
+export interface CommandCatalogItem {
+  name: string;
+  category: 'Core' | 'Project' | 'GitHub' | 'Android' | 'AI' | 'Package' | 'System' | 'Utilities';
+  usage: string;
+  summary: string;
+  defaultCommand: string;
+}
+
+export const COMMAND_CATALOG: CommandCatalogItem[] = [
+  { name: 'help', category: 'Core', usage: 'lmn help [section]', summary: 'Grouped command reference', defaultCommand: 'lmn help' },
+  { name: 'version', category: 'Core', usage: 'lmn version', summary: 'Show Lmn Tool v2.0.0', defaultCommand: 'lmn version' },
+  { name: 'update', category: 'Core', usage: 'lmn update --check', summary: 'Check GitHub update manifest', defaultCommand: 'lmn update --check' },
+  { name: 'doctor', category: 'Core', usage: 'lmn doctor', summary: 'Check installed dev tools', defaultCommand: 'lmn doctor' },
+  { name: 'config', category: 'Core', usage: 'lmn config show', summary: 'View/set tool configuration', defaultCommand: 'lmn config show' },
+  { name: 'self-test', category: 'Core', usage: 'lmn self-test', summary: 'Run built-in verification tests', defaultCommand: 'lmn self-test' },
+
+  { name: 'new', category: 'Project', usage: 'lmn new [name...]', summary: 'Interactive smart project wizard', defaultCommand: 'lmn new MyApp' },
+  { name: 'list', category: 'Project', usage: 'lmn project list', summary: 'List projects in ~/Projects', defaultCommand: 'lmn project list' },
+  { name: 'open', category: 'Project', usage: 'lmn project open <name>', summary: 'Inspect project directory', defaultCommand: 'lmn project open MyApp' },
+  { name: 'search', category: 'Project', usage: 'lmn project search <q>', summary: 'Find projects by name', defaultCommand: 'lmn project search My' },
+  { name: 'rename', category: 'Project', usage: 'lmn project rename <old> <new>', summary: 'Rename a project folder', defaultCommand: 'lmn project rename MyApp MyApp2' },
+
+  { name: 'status', category: 'GitHub', usage: 'lmn github status', summary: 'Concise git status & remotes', defaultCommand: 'lmn github status' },
+  { name: 'clone', category: 'GitHub', usage: 'lmn github clone <repo>', summary: 'Clone repo or owner/repo', defaultCommand: 'lmn github clone OPMOPII/Lmn-tool' },
+  { name: 'sync', category: 'GitHub', usage: 'lmn github sync', summary: 'Fetch & pull --rebase', defaultCommand: 'lmn github sync' },
+
+  { name: 'apk', category: 'Android', usage: 'lmn android apk', summary: 'Scan built .apk files', defaultCommand: 'lmn android apk' },
+  { name: 'build', category: 'Android', usage: 'lmn android build', summary: 'Run Gradle assembleDebug', defaultCommand: 'lmn android build' },
+  { name: 'adb', category: 'Android', usage: 'lmn android adb', summary: 'Check connected ADB devices', defaultCommand: 'lmn android adb' },
+
+  { name: 'ask', category: 'AI', usage: 'lmn ai ask <prompt>', summary: 'Ask Gemini engineering assistant', defaultCommand: 'lmn ai ask "Explain Termux PATH setup"' },
+  { name: 'explain', category: 'AI', usage: 'lmn ai explain <file>', summary: 'Explain a file or snippet', defaultCommand: 'lmn ai explain version.json' },
+  { name: 'review', category: 'AI', usage: 'lmn ai review <file>', summary: 'Code review for bugs & security', defaultCommand: 'lmn ai review lmn_tool/core.py' },
+  { name: 'fix', category: 'AI', usage: 'lmn ai fix <error>', summary: 'Diagnose and fix an issue', defaultCommand: 'lmn ai fix "permission denied ./lmn"' },
+  { name: 'commit', category: 'AI', usage: 'lmn ai commit', summary: 'Generate commit msg from diff', defaultCommand: 'lmn ai commit' },
+
+  { name: 'pkg list', category: 'Package', usage: 'lmn pkg list', summary: 'List installed packages', defaultCommand: 'lmn pkg list' },
+  { name: 'pkg search', category: 'Package', usage: 'lmn pkg search <q>', summary: 'Search packages', defaultCommand: 'lmn pkg search python' },
+
+  { name: 'info', category: 'System', usage: 'lmn info', summary: 'Platform, runtime & Termux info', defaultCommand: 'lmn info' },
+  { name: 'cpu', category: 'System', usage: 'lmn cpu', summary: 'CPU architecture & cores', defaultCommand: 'lmn cpu' },
+  { name: 'ram', category: 'System', usage: 'lmn ram', summary: 'Memory usage', defaultCommand: 'lmn ram' },
+  { name: 'storage', category: 'System', usage: 'lmn storage ~', summary: 'Disk usage', defaultCommand: 'lmn storage ~' },
+  { name: 'battery', category: 'System', usage: 'lmn battery', summary: 'Battery level & status', defaultCommand: 'lmn battery' },
+  { name: 'network', category: 'System', usage: 'lmn network', summary: 'IP & GitHub HTTPS status', defaultCommand: 'lmn network' },
+
+  { name: 'tree', category: 'Utilities', usage: 'lmn tree .', summary: 'Directory tree', defaultCommand: 'lmn tree .' },
+  { name: 'size', category: 'Utilities', usage: 'lmn size .', summary: 'File/folder size', defaultCommand: 'lmn size .' },
+  { name: 'hash', category: 'Utilities', usage: 'lmn hash <file>', summary: 'Compute SHA-256 hash', defaultCommand: 'lmn hash version.json' },
+  { name: 'notes', category: 'Utilities', usage: 'lmn notes list', summary: 'Manage quick notes', defaultCommand: 'lmn notes list' },
+  { name: 'backup', category: 'Utilities', usage: 'lmn backup <path>', summary: 'Create downloadable ZIP', defaultCommand: 'lmn backup ~/Projects' },
+  { name: 'timer', category: 'Utilities', usage: 'lmn timer 10', summary: 'Live countdown timer', defaultCommand: 'lmn timer 10' },
+  { name: 'random', category: 'Utilities', usage: 'lmn random 1 100', summary: 'Random integer', defaultCommand: 'lmn random 1 100' },
+  { name: 'date', category: 'Utilities', usage: 'lmn date', summary: 'Local or UTC date/time', defaultCommand: 'lmn date' },
+];
