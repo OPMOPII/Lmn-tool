@@ -1,0 +1,39 @@
+{
+  "name": "kotlin",
+  "display_name": "Kotlin",
+  "description": "Modern statically typed JVM language used for Android and multiplatform apps.",
+  "category": "languages",
+  "category_label": "Languages",
+  "order": 4,
+  "binary": "kotlinc",
+  "check": "kotlinc -version",
+  "version_regex": "([0-9]+\\.[0-9]+\\.[0-9]+)",
+  "required_for": [
+    "Android Kotlin & Jetpack Compose apps",
+    "Kotlin CLI tools and libraries"
+  ],
+  "requirements": ["java"],
+  "homepage": "https://kotlinlang.org/",
+  "latest_strategy": {
+    "type": "github_release",
+    "repo": "JetBrains/kotlin"
+  },
+  "install": {
+    "termux": ["pkg update -y", "pkg install -y kotlin"],
+    "linux": [
+      "mkdir -p \"$HOME/.local/share/kotlin\" \"$HOME/.local/bin\"",
+      "curl -fsSL https://github.com/JetBrains/kotlin/releases/download/v2.1.10/kotlin-compiler-2.1.10.zip -o /tmp/kotlin.zip",
+      "unzip -q -o /tmp/kotlin.zip -d \"$HOME/.local/share/kotlin\"",
+      "ln -sf \"$HOME/.local/share/kotlin/kotlinc/bin/kotlinc\" \"$HOME/.local/bin/kotlinc\"",
+      "rm -f /tmp/kotlin.zip"
+    ]
+  },
+  "update": {
+    "termux": ["pkg update -y", "pkg upgrade -y kotlin"],
+    "linux": ["echo 'Update Kotlin via your SDK manager or re-run lmn install kotlin.'"]
+  },
+  "remove": {
+    "termux": ["pkg uninstall -y kotlin"],
+    "linux": ["rm -rf \"$HOME/.local/share/kotlin\" \"$HOME/.local/bin/kotlinc\""]
+  }
+}

@@ -1,0 +1,33 @@
+{
+  "name": "go",
+  "display_name": "Go",
+  "description": "Fast compiled programming language for CLI tools, servers, and DevOps utilities.",
+  "category": "languages",
+  "category_label": "Languages",
+  "order": 5,
+  "binary": "go",
+  "check": "go version",
+  "version_regex": "go([0-9]+\\.[0-9]+(?:\\.[0-9]+)?)",
+  "required_for": [
+    "Go CLI tools and services",
+    "Cross-compiled static binaries"
+  ],
+  "requirements": [],
+  "homepage": "https://go.dev/",
+  "latest_strategy": {
+    "type": "go_dl",
+    "url": "https://go.dev/dl/?mode=json"
+  },
+  "install": {
+    "termux": ["pkg update -y", "pkg install -y golang"],
+    "linux": ["sudo apt-get update", "sudo apt-get install -y golang-go"]
+  },
+  "update": {
+    "termux": ["pkg update -y", "pkg upgrade -y golang"],
+    "linux": ["sudo apt-get update", "sudo apt-get install --only-upgrade -y golang-go"]
+  },
+  "remove": {
+    "termux": ["pkg uninstall -y golang"],
+    "linux": ["sudo apt-get remove -y golang-go"]
+  }
+}

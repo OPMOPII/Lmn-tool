@@ -1,0 +1,33 @@
+{
+  "name": "curl",
+  "display_name": "cURL",
+  "description": "Command-line tool and library for transferring data via HTTP/HTTPS URLs.",
+  "category": "system",
+  "category_label": "System",
+  "order": 1,
+  "binary": "curl",
+  "check": "curl --version",
+  "version_regex": "curl\\s+([0-9]+\\.[0-9]+\\.[0-9]+)",
+  "required_for": [
+    "One-line installers (install.sh)",
+    "Testing REST APIs and downloading SDK archives"
+  ],
+  "requirements": [],
+  "homepage": "https://curl.se/",
+  "latest_strategy": {
+    "type": "github_release",
+    "repo": "curl/curl"
+  },
+  "install": {
+    "termux": ["pkg update -y", "pkg install -y curl"],
+    "linux": ["sudo apt-get update", "sudo apt-get install -y curl"]
+  },
+  "update": {
+    "termux": ["pkg update -y", "pkg upgrade -y curl"],
+    "linux": ["sudo apt-get update", "sudo apt-get install --only-upgrade -y curl"]
+  },
+  "remove": {
+    "termux": ["pkg uninstall -y curl"],
+    "linux": ["sudo apt-get remove -y curl"]
+  }
+}

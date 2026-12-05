@@ -17,7 +17,9 @@ from lmn_tool.core import (
     cmd_version,
     print_help,
 )
+from lmn_tool.dev import cmd_flutter, cmd_web
 from lmn_tool.github import cmd_clone, cmd_pull, cmd_push, cmd_release, cmd_status, cmd_sync
+from lmn_tool.installer import cmd_install, cmd_installed, cmd_remove
 from lmn_tool.legacy import (
     cmd_backup,
     cmd_clean,
@@ -212,18 +214,59 @@ def _register_ai_subcommands(sub) -> None:
     p.set_defaults(func=cmd_commit)
 
 
+def _register_flutter_subcommands(sub) -> None:
+    for action, desc in (
+        ("doctor", "Check Flutter SDK environment"),
+        ("devices", "List available Flutter target devices"),
+        ("build", "Build Flutter app (default: apk)"),
+        ("run", "Run Flutter app on connected device"),
+        ("clean", "Clean Flutter build directory"),
+    ):
+        p = sub.add_parser(action, help=desc)
+        p.add_argument("flutter_args", nargs=argparse.REMAINDER)
+        p.set_defaults(func=cmd_flutter, action=action)
+
+
+def _register_web_subcommands(sub) -> None:
+    for action, desc in (
+        ("serve", "Serve static website locally"),
+        ("dev", "Run package.json dev script"),
+        ("build", "Run package.json build script"),
+    ):
+        p = sub.add_parser(action, help=desc)
+        p.add_argument("web_args", nargs=argparse.REMAINDER)
+        p.set_defaults(func=cmd_web, action=action)
+
+
 def _register_package_subcommands(sub, top_level: bool = False) -> None:
-    p = sub.add_parser("install", help="Install packages via pkg/apt/pip/npm")
-    p.add_argument("packages", nargs="+")
-    p.add_argument("--pm", help="Package manager override (pkg, apt, pip, npm)")
-    p.set_defaults(func=cmd_pkg_install)
+    if top_level:
+        p = sub.add_parser("install", help="Check, install, or update a development tool", add_help=False)
+        p.add_argument("packages", nargs="*")
+        p.add_argument("-h", "--help", action="store_true", dest="show_help")
+        p.add_argument("-y", "--yes", action="store_true")
+        p.add_argument("--pm", help="Package manager override (pkg, apt, pip, npm)")
+        p.set_defaults(func=cmd_install)
 
-    p = sub.add_parser("uninstall", help="Uninstall packages")
-    p.add_argument("packages", nargs="+")
-    p.add_argument("--pm", help="Package manager override")
-    p.set_defaults(func=cmd_pkg_uninstall)
+        p = sub.add_parser("installed", help="Show installed vs missing development tools")
+        p.set_defaults(func=cmd_installed)
 
-    if not top_level:
+        for rm_name in ("remove", "uninstall"):
+            p = sub.add_parser(rm_name, help="Remove an installed tool with confirmation")
+            p.add_argument("packages", nargs="+")
+            p.add_argument("-y", "--yes", action="store_true")
+            p.add_argument("--pm", help="Package manager override")
+            p.set_defaults(func=cmd_remove)
+    else:
+        p = sub.add_parser("install", help="Install packages via pkg/apt/pip/npm")
+        p.add_argument("packages", nargs="+")
+        p.add_argument("--pm", help="Package manager override (pkg, apt, pip, npm)")
+        p.set_defaults(func=cmd_pkg_install)
+
+        p = sub.add_parser("uninstall", help="Uninstall packages")
+        p.add_argument("packages", nargs="+")
+        p.add_argument("--pm", help="Package manager override")
+        p.set_defaults(func=cmd_pkg_uninstall)
+
         p = sub.add_parser("update", help="Update/upgrade packages")
         p.add_argument("--pm", help="Package manager override")
         p.set_defaults(func=cmd_pkg_update)
@@ -284,6 +327,15 @@ def build_parser() -> argparse.ArgumentParser:
 
     and_p = sub.add_parser("android", help="Android commands (build, apk, sign, gradle, adb)")
     _register_android_subcommands(and_p.add_subparsers(dest="subcommand"))
+
+    flt_p = sub.add_parser("flutter", help="Flutter commands (doctor, devices, build, run, clean)")
+    _register_flutter_subcommands(flt_p.add_subparsers(dest="subcommand"))
+
+    web_p = sub.add_parser("web", help="Web development commands (serve, dev, build)")
+    _register_web_subcommands(web_p.add_subparsers(dest="subcommand"))
+
+    dev_p = sub.add_parser("development", help="Development groups (android, flutter, web, ai)")
+    dev_p.set_defaults(subcommand=None)
 
     ai_p = sub.add_parser("ai", help="AI assistant commands (ask, explain, review, fix, commit)")
     _register_ai_subcommands(ai_p.add_subparsers(dest="subcommand"))
@@ -368,6 +420,9 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
         "project": "project",
         "github": "github",
         "android": "android",
+        "flutter": "flutter",
+        "web": "web",
+        "development": "development",
         "ai": "ai",
         "pkg": "package",
         "package": "package",

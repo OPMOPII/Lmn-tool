@@ -1,0 +1,33 @@
+{
+  "name": "gradle",
+  "display_name": "Gradle",
+  "description": "Build automation tool used for Android, Kotlin, and Java projects.",
+  "category": "mobile",
+  "category_label": "Mobile Development",
+  "order": 3,
+  "binary": "gradle",
+  "check": "gradle --version",
+  "version_regex": "Gradle\\s+([0-9]+\\.[0-9]+(?:\\.[0-9]+)?)",
+  "required_for": [
+    "Android APK builds (lmn build)",
+    "Java and Kotlin multi-module builds"
+  ],
+  "requirements": ["java"],
+  "homepage": "https://gradle.org/",
+  "latest_strategy": {
+    "type": "github_release",
+    "repo": "gradle/gradle"
+  },
+  "install": {
+    "termux": ["pkg update -y", "pkg install -y gradle"],
+    "linux": ["sudo apt-get update", "sudo apt-get install -y gradle"]
+  },
+  "update": {
+    "termux": ["pkg update -y", "pkg upgrade -y gradle"],
+    "linux": ["sudo apt-get update", "sudo apt-get install --only-upgrade -y gradle"]
+  },
+  "remove": {
+    "termux": ["pkg uninstall -y gradle"],
+    "linux": ["sudo apt-get remove -y gradle"]
+  }
+}

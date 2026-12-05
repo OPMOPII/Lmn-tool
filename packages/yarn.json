@@ -1,0 +1,33 @@
+{
+  "name": "yarn",
+  "display_name": "Yarn",
+  "description": "Fast, reliable JavaScript package manager compatible with npm registries.",
+  "category": "web",
+  "category_label": "Web Development",
+  "order": 2,
+  "binary": "yarn",
+  "check": "yarn --version",
+  "version_regex": "([0-9]+\\.[0-9]+\\.[0-9]+)",
+  "required_for": [
+    "Yarn-based React and Next.js workspaces",
+    "Frontend dependency management"
+  ],
+  "requirements": ["node", "npm"],
+  "homepage": "https://yarnpkg.com/",
+  "latest_strategy": {
+    "type": "npm",
+    "package": "yarn"
+  },
+  "install": {
+    "termux": ["npm install -g yarn"],
+    "linux": ["npm install -g yarn"]
+  },
+  "update": {
+    "termux": ["npm install -g yarn@latest"],
+    "linux": ["npm install -g yarn@latest"]
+  },
+  "remove": {
+    "termux": ["npm uninstall -g yarn"],
+    "linux": ["npm uninstall -g yarn"]
+  }
+}

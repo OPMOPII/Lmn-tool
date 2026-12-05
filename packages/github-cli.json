@@ -1,0 +1,33 @@
+{
+  "name": "github-cli",
+  "display_name": "GitHub CLI",
+  "description": "Official GitHub command-line tool (gh) for releases, PRs, and repo automation.",
+  "category": "tools",
+  "category_label": "Tools",
+  "order": 2,
+  "binary": "gh",
+  "check": "gh --version",
+  "version_regex": "gh\\s+version\\s+([0-9]+\\.[0-9]+\\.[0-9]+)",
+  "required_for": [
+    "Creating GitHub releases (lmn release)",
+    "Managing GitHub pull requests and issues"
+  ],
+  "requirements": ["git"],
+  "homepage": "https://cli.github.com/",
+  "latest_strategy": {
+    "type": "github_release",
+    "repo": "cli/cli"
+  },
+  "install": {
+    "termux": ["pkg update -y", "pkg install -y gh"],
+    "linux": ["sudo apt-get update", "sudo apt-get install -y gh"]
+  },
+  "update": {
+    "termux": ["pkg update -y", "pkg upgrade -y gh"],
+    "linux": ["sudo apt-get update", "sudo apt-get install --only-upgrade -y gh"]
+  },
+  "remove": {
+    "termux": ["pkg uninstall -y gh"],
+    "linux": ["sudo apt-get remove -y gh"]
+  }
+}

@@ -1,0 +1,33 @@
+{
+  "name": "npm",
+  "display_name": "npm",
+  "description": "Node.js package manager for JavaScript libraries, React, and Vite tooling.",
+  "category": "web",
+  "category_label": "Web Development",
+  "order": 1,
+  "binary": "npm",
+  "check": "npm --version",
+  "version_regex": "([0-9]+\\.[0-9]+\\.[0-9]+)",
+  "required_for": [
+    "Managing JavaScript & TypeScript dependencies",
+    "Running React, Next.js, and Vite scripts"
+  ],
+  "requirements": ["node"],
+  "homepage": "https://www.npmjs.com/",
+  "latest_strategy": {
+    "type": "npm",
+    "package": "npm"
+  },
+  "install": {
+    "termux": ["pkg update -y", "pkg install -y nodejs-lts"],
+    "linux": ["sudo apt-get update", "sudo apt-get install -y npm"]
+  },
+  "update": {
+    "termux": ["npm install -g npm@latest"],
+    "linux": ["npm install -g npm@latest"]
+  },
+  "remove": {
+    "termux": ["pkg uninstall -y nodejs-lts"],
+    "linux": ["sudo apt-get remove -y npm"]
+  }
+}

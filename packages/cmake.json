@@ -1,0 +1,33 @@
+{
+  "name": "cmake",
+  "display_name": "CMake",
+  "description": "Cross-platform build system generator for C/C++ and Android NDK projects.",
+  "category": "tools",
+  "category_label": "Tools",
+  "order": 3,
+  "binary": "cmake",
+  "check": "cmake --version",
+  "version_regex": "cmake\\s+version\\s+([0-9]+\\.[0-9]+\\.[0-9]+)",
+  "required_for": [
+    "Building native C/C++ libraries",
+    "Compiling Python/Node native extensions"
+  ],
+  "requirements": ["make"],
+  "homepage": "https://cmake.org/",
+  "latest_strategy": {
+    "type": "github_release",
+    "repo": "Kitware/CMake"
+  },
+  "install": {
+    "termux": ["pkg update -y", "pkg install -y cmake"],
+    "linux": ["sudo apt-get update", "sudo apt-get install -y cmake"]
+  },
+  "update": {
+    "termux": ["pkg update -y", "pkg upgrade -y cmake"],
+    "linux": ["sudo apt-get update", "sudo apt-get install --only-upgrade -y cmake"]
+  },
+  "remove": {
+    "termux": ["pkg uninstall -y cmake"],
+    "linux": ["sudo apt-get remove -y cmake"]
+  }
+}

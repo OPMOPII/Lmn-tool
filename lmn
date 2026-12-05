@@ -15,7 +15,7 @@ import urllib.request
 from pathlib import Path
 from typing import Optional, Sequence
 
-VERSION = "2.0.1"
+VERSION = "2.1.0"
 APP_NAME = "Lmn Tool"
 UPDATE_REPO = "OPMOPII/Lmn-tool"
 UPDATE_BRANCH = "main"
@@ -59,8 +59,8 @@ def _fetch_raw(rel_path: str) -> bytes:
 
 
 def _bootstrap_package() -> Path:
-    """Download and verify lmn_tool modules when upgrading from single-file v1.x."""
-    print(f"[*] Finishing Lmn Tool v{VERSION} setup (downloading modules from GitHub)...")
+    """Download and verify lmn_tool modules and packages/*.json when upgrading."""
+    print(f"[*] Finishing Lmn Tool v{VERSION} setup (downloading modules & packages from GitHub)...")
     manifest = json.loads(_fetch_raw("version.json").decode("utf-8"))
     files = manifest.get("files")
     if not isinstance(files, dict):
@@ -68,16 +68,22 @@ def _bootstrap_package() -> Path:
 
     staged: dict[str, bytes] = {}
     for rel_path, expected_sha in files.items():
-        if not str(rel_path).startswith("lmn_tool/") or not str(rel_path).endswith(".py"):
+        rel_str = str(rel_path)
+        is_mod = rel_str.startswith("lmn_tool/") and rel_str.endswith(".py")
+        is_pkg = rel_str.startswith("packages/") and rel_str.endswith(".json")
+        if not (is_mod or is_pkg):
             continue
         sha_str = str(expected_sha).lower()
-        if not _is_safe_relpath(str(rel_path)) or not re.fullmatch(r"[0-9a-f]{64}", sha_str):
-            raise ValueError(f"Invalid manifest entry: {rel_path}")
-        payload = _fetch_raw(str(rel_path))
+        if not _is_safe_relpath(rel_str) or not re.fullmatch(r"[0-9a-f]{64}", sha_str):
+            raise ValueError(f"Invalid manifest entry: {rel_str}")
+        payload = _fetch_raw(rel_str)
         if hashlib.sha256(payload).hexdigest() != sha_str:
-            raise ValueError(f"SHA-256 verification failed for {rel_path}")
-        compile(payload.decode("utf-8"), str(rel_path), "exec")
-        staged[str(rel_path)] = payload
+            raise ValueError(f"SHA-256 verification failed for {rel_str}")
+        if is_mod:
+            compile(payload.decode("utf-8"), rel_str, "exec")
+        else:
+            json.loads(payload.decode("utf-8"))
+        staged[rel_str] = payload
 
     if "lmn_tool/__init__.py" not in staged:
         raise ValueError("Incomplete lmn_tool package in release manifest.")
@@ -99,7 +105,7 @@ def _bootstrap_package() -> Path:
                 tmp_path.unlink(missing_ok=True)
                 raise
 
-    print(f"[OK] Modules installed to {INSTALL_SHARE_DIR / 'lmn_tool'}")
+    print(f"[OK] Modules & packages installed to {INSTALL_SHARE_DIR}")
     return INSTALL_SHARE_DIR
 
 
@@ -107,9 +113,10 @@ def _ensure_package_ready() -> Path:
     root = _find_package_root()
     if root is not None:
         init_text = (root / "lmn_tool" / "__init__.py").read_text(encoding="utf-8", errors="replace")
-        if f'VERSION = "{VERSION}"' in init_text:
+        has_pkgs = (root / "packages").is_dir() and any((root / "packages").glob("*.json"))
+        if f'VERSION = "{VERSION}"' in init_text and has_pkgs:
             return root
-        # If running from ~/.local/share/lmn-tool or ~/bin after v1.x -> v2.0.0 upgrade, sync modules
+        # If running from ~/.local/share/lmn-tool or ~/bin after upgrade, sync modules & packages
         if root == INSTALL_SHARE_DIR or not (Path(__file__).resolve().parent / "lmn_tool").is_dir():
             return _bootstrap_package()
         return root

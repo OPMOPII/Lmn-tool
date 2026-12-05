@@ -1,0 +1,34 @@
+{
+  "name": "git",
+  "display_name": "Git",
+  "description": "Distributed version control system for repositories and collaboration.",
+  "category": "tools",
+  "category_label": "Tools",
+  "order": 1,
+  "binary": "git",
+  "check": "git --version",
+  "version_regex": "git\\s+version\\s+([0-9]+\\.[0-9]+\\.[0-9]+)",
+  "required_for": [
+    "GitHub clone, pull, push, and sync",
+    "Initializing repositories in lmn new",
+    "Installing source-based SDKs like Flutter"
+  ],
+  "requirements": [],
+  "homepage": "https://git-scm.com/",
+  "latest_strategy": {
+    "type": "github_release",
+    "repo": "git/git"
+  },
+  "install": {
+    "termux": ["pkg update -y", "pkg install -y git"],
+    "linux": ["sudo apt-get update", "sudo apt-get install -y git"]
+  },
+  "update": {
+    "termux": ["pkg update -y", "pkg upgrade -y git"],
+    "linux": ["sudo apt-get update", "sudo apt-get install --only-upgrade -y git"]
+  },
+  "remove": {
+    "termux": ["pkg uninstall -y git"],
+    "linux": ["sudo apt-get remove -y git"]
+  }
+}

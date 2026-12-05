@@ -1,0 +1,32 @@
+{
+  "name": "unzip",
+  "display_name": "Unzip",
+  "description": "Extraction utility for .zip archives, SDK bundles, and release packages.",
+  "category": "system",
+  "category_label": "System",
+  "order": 3,
+  "binary": "unzip",
+  "check": "unzip -v",
+  "version_regex": "UnZip\\s+([0-9]+\\.[0-9]+)",
+  "required_for": [
+    "Extracting Flutter, Kotlin, and Gradle SDK archives",
+    "Inspecting and unpacking ZIP backups"
+  ],
+  "requirements": [],
+  "homepage": "https://infozip.sourceforge.net/",
+  "latest_strategy": {
+    "type": "none"
+  },
+  "install": {
+    "termux": ["pkg update -y", "pkg install -y unzip"],
+    "linux": ["sudo apt-get update", "sudo apt-get install -y unzip"]
+  },
+  "update": {
+    "termux": ["pkg update -y", "pkg upgrade -y unzip"],
+    "linux": ["sudo apt-get update", "sudo apt-get install --only-upgrade -y unzip"]
+  },
+  "remove": {
+    "termux": ["pkg uninstall -y unzip"],
+    "linux": ["sudo apt-get remove -y unzip"]
+  }
+}

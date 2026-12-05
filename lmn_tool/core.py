@@ -30,19 +30,21 @@ from lmn_tool import (
     UPDATE_TIMEOUT,
     VERSION,
 )
+from lmn_tool.installer import inspect_package_status, load_packages
 from lmn_tool.utils import (
     BACKUPS_DIR,
     CACHE_DIR,
+    CONFIG_DIR,
     CONFIG_FILE,
     DEFAULT_CONFIG,
     NOTES_FILE,
     error,
+    get_projects_root,
     get_terminal_width,
     human_bytes,
     load_config,
     ok,
     paint,
-    run_command,
     save_config,
     show_banner,
     title,
@@ -56,7 +58,7 @@ HELP_SECTIONS: dict[str, dict[str, object]] = {
             ("help [section]", "Show grouped commands or a specific section"),
             ("version", "Show Lmn Tool version"),
             ("update [--check]", "Check and install full updates from GitHub"),
-            ("doctor", "Check installed Termux/Linux dev tools"),
+            ("doctor", "Full check: tools, storage & permissions"),
             ("config [show|get|set|reset]", "Inspect or update Lmn Tool configuration"),
             ("self-test", "Run built-in verification & smoke tests"),
         ],
@@ -70,6 +72,15 @@ HELP_SECTIONS: dict[str, dict[str, object]] = {
             ("rename <old> <new>", "Rename a project folder"),
             ("delete <name> [-y]", "Delete a project folder safely"),
             ("search <query>", "Search projects by name"),
+        ],
+    },
+    "install": {
+        "label": "Install Manager",
+        "commands": [
+            ("install <package>", "Check, install, or update a dev tool"),
+            ("install --help", "List all available languages, SDKs & tools"),
+            ("installed", "Show installed vs missing dev tools"),
+            ("remove <package>", "Remove a tool with confirmation prompt"),
         ],
     },
     "github": {
@@ -93,6 +104,24 @@ HELP_SECTIONS: dict[str, dict[str, object]] = {
             ("adb <args...>", "Run adb (default: adb devices)"),
         ],
     },
+    "flutter": {
+        "label": "Flutter",
+        "commands": [
+            ("flutter doctor", "Check Flutter SDK and connected targets"),
+            ("flutter devices", "List available devices and emulators"),
+            ("flutter build [target]", "Build Flutter app (default: apk)"),
+            ("flutter run", "Run Flutter app on connected target"),
+            ("flutter clean", "Clean Flutter build artifacts"),
+        ],
+    },
+    "web": {
+        "label": "Web Development",
+        "commands": [
+            ("web serve [dir] [-p port]", "Serve static HTML/JS or dist/ locally"),
+            ("web dev", "Run package.json dev script"),
+            ("web build", "Run package.json production build"),
+        ],
+    },
     "ai": {
         "label": "AI Assistant",
         "commands": [
@@ -106,11 +135,11 @@ HELP_SECTIONS: dict[str, dict[str, object]] = {
     "package": {
         "label": "Package Manager",
         "commands": [
-            ("pkg install <pkgs...>", "Install packages via pkg/apt/pip/npm"),
-            ("pkg uninstall <pkgs...>", "Remove packages"),
-            ("pkg update", "Update package manager indexes"),
-            ("pkg search <query>", "Search available packages"),
-            ("pkg list", "List installed packages"),
+            ("pkg install <pkgs...>", "Install OS packages via pkg/apt/pip/npm"),
+            ("pkg uninstall <pkgs...>", "Remove OS packages"),
+            ("pkg update", "Update OS package manager indexes"),
+            ("pkg search <query>", "Search OS packages"),
+            ("pkg list", "List OS-installed packages"),
         ],
     },
     "system": {
@@ -145,10 +174,16 @@ SECTION_ALIASES = {
     "basics": "core",
     "project": "project",
     "projects": "project",
+    "install": "install",
+    "installer": "install",
     "github": "github",
     "git": "github",
     "android": "android",
+    "flutter": "flutter",
+    "web": "web",
     "ai": "ai",
+    "development": "development",
+    "dev": "development",
     "package": "package",
     "packages": "package",
     "pkg": "package",
@@ -157,6 +192,18 @@ SECTION_ALIASES = {
     "utils": "utils",
     "util": "utils",
 }
+
+DOCTOR_PRIMARY_PACKAGES = [
+    "python",
+    "git",
+    "java",
+    "kotlin",
+    "flutter",
+    "gradle",
+    "node",
+    "npm",
+    "android-tools",
+]
 
 
 def _print_help_items(commands: list[tuple[str, str]], cols: int) -> None:
@@ -186,14 +233,25 @@ def print_help(section: Optional[str] = None) -> int:
     cols = get_terminal_width()
     if section:
         key = SECTION_ALIASES.get(section.lower())
+        if key == "development":
+            title("Development (android, flutter, web, ai)")
+            for dev_key in ("android", "flutter", "web", "ai"):
+                info = HELP_SECTIONS[dev_key]
+                title(f"{info['label']}  [{dev_key}]")
+                _print_help_items(info["commands"], cols)  # type: ignore[arg-type]
+            print(f"\nTip: Run {paint('lmn help', '36')} to view all groups.")
+            return 0
         if not key or key not in HELP_SECTIONS:
             error(f"Unknown help section: '{section}'.")
-            print("Available sections: " + ", ".join(HELP_SECTIONS.keys()))
+            print("Available sections: " + ", ".join([*HELP_SECTIONS.keys(), "development"]))
             return 2
         info = HELP_SECTIONS[key]
         title(str(info["label"]))
         _print_help_items(info["commands"], cols)  # type: ignore[arg-type]
-        print(f"\nTip: Run {paint('lmn help', '36')} to view all groups.")
+        if key == "install":
+            print(f"\nTip: Run {paint('lmn install --help', '36')} to see all 19 managed packages.")
+        else:
+            print(f"\nTip: Run {paint('lmn help', '36')} to view all groups.")
         return 0
 
     show_banner()
@@ -202,25 +260,25 @@ def print_help(section: Optional[str] = None) -> int:
         print("Filter: lmn help <section>")
         print(
             textwrap.fill(
-                "Sections: " + ", ".join(HELP_SECTIONS.keys()),
+                "Sections: " + ", ".join([*HELP_SECTIONS.keys(), "development"]),
                 width=max(24, cols - 1),
                 subsequent_indent="  ",
             )
         )
     else:
         print("\nUsage: lmn <command> [options]  |  lmn <group> <command> [options]")
-        print("Filter: lmn help <core|project|github|android|ai|package|system|utils>")
+        print("Filter: lmn help <core|project|install|development|github|android|flutter|web|ai|system|utils>")
 
     for key, info in HELP_SECTIONS.items():
         title(f"{info['label']}  [{key}]")
         _print_help_items(info["commands"], cols)  # type: ignore[arg-type]
 
     print("\nExamples:")
+    print("  lmn install flutter")
+    print("  lmn installed")
     print("  lmn new my app")
-    print("  lmn help android")
-    print("  lmn github status")
-    print("  lmn ai commit")
-    print("  lmn update --check")
+    print("  lmn help install")
+    print("  lmn doctor")
     return 0
 
 
@@ -236,44 +294,73 @@ def cmd_version(_args: argparse.Namespace) -> int:
 
 def cmd_doctor(_args: argparse.Namespace) -> int:
     cols = get_terminal_width()
-    detail_cap = max(16, cols - 19)
-    title("Environment check")
-    checks = {
-        "python": [sys.executable, "--version"],
-        "git": ["git", "--version"],
-        "node": ["node", "--version"],
-        "npm": ["npm", "--version"],
-        "java": ["java", "-version"],
-        "javac": ["javac", "-version"],
-        "gradle": ["gradle", "--version"],
-        "clang": ["clang", "--version"],
-        "cmake": ["cmake", "--version"],
-        "make": ["make", "--version"],
-        "curl": ["curl", "--version"],
-        "wget": ["wget", "--version"],
-        "zip": ["zip", "-v"],
-        "unzip": ["unzip", "-v"],
-        "adb": ["adb", "version"],
-        "pkg": ["pkg", "--version"],
-        "gh": ["gh", "--version"],
-    }
+    registry = load_packages()
+
+    title("Lmn Doctor — Environment Health")
+    print(f"\n{paint('Development Tools:', '36;1')}")
     found = 0
-    for name, command in checks.items():
-        path = sys.executable if name == "python" else shutil.which(command[0])
-        if not path:
-            print(f"{paint('MISSING', '31')}  {name}")
+    missing_hints: list[str] = []
+
+    for pkg_name in DOCTOR_PRIMARY_PACKAGES:
+        spec = registry.get(pkg_name)
+        if not spec:
             continue
-        found += 1
-        try:
-            result = run_command(command, timeout=5)
-            first_line = (result.stdout or "").strip().splitlines()
-            detail = first_line[0].strip() if first_line else "Installed"
-        except (OSError, subprocess.TimeoutExpired):
-            detail = "Installed"
-        if len(detail) > detail_cap:
-            detail = detail[: detail_cap - 1] + "…"
-        print(f"{paint('FOUND', '32')}    {name:<8} {detail}")
-    print(f"\nDetected {found} of {len(checks)} tools.")
+        installed, ver, raw = inspect_package_status(spec)
+        display = spec["display_name"]
+        if installed:
+            found += 1
+            ver_label = ver or raw
+            if len(ver_label) > max(12, cols - 24):
+                ver_label = ver_label[: max(12, cols - 25)] + "…"
+            print(f"  {paint('✓', '32;1')} {display:<14} {ver_label}")
+        else:
+            missing_hints.append(pkg_name)
+            if cols >= 56:
+                print(f"  {paint('✗', '31')} {display:<14} Install: lmn install {pkg_name}")
+            else:
+                print(f"  {paint('✗', '31')} {display}")
+                print(f"      -> lmn install {pkg_name}")
+
+    print(f"\nDetected {found} of {len(DOCTOR_PRIMARY_PACKAGES)} core tools.")
+
+    # Storage check
+    print(f"\n{paint('Storage:', '36;1')}")
+    projects_root = get_projects_root()
+    storage_probe = projects_root if projects_root.exists() else Path.home()
+    try:
+        usage = shutil.disk_usage(storage_probe)
+        free_mb = usage.free / (1024 * 1024)
+        status_mark = paint("✓", "32;1") if free_mb >= 500 else paint("!", "33;1")
+        print(
+            f"  {status_mark} Disk ({storage_probe}): {human_bytes(usage.free)} free / {human_bytes(usage.total)} total"
+        )
+    except OSError as exc:
+        print(f"  {paint('✗', '31')} Could not read disk usage: {exc}")
+
+    # Permissions & paths check
+    print(f"\n{paint('Permissions & Paths:', '36;1')}")
+    entry_path = Path(__file__).resolve().parent.parent / "lmn"
+    if entry_path.is_file():
+        is_exec = os.access(entry_path, os.X_OK)
+        mark = paint("✓", "32;1") if is_exec else paint("✗", "31")
+        note = "executable" if is_exec else f"run: chmod +x {entry_path}"
+        print(f"  {mark} CLI entrypoint : {note}")
+
+    for label, path in (
+        ("Projects dir", projects_root),
+        ("Backups dir", BACKUPS_DIR),
+        ("Config dir", CONFIG_DIR),
+    ):
+        probe = path
+        while not probe.exists() and probe.parent != probe:
+            probe = probe.parent
+        writable = probe.exists() and os.access(probe, os.W_OK | os.X_OK)
+        mark = paint("✓", "32;1") if writable else paint("✗", "31")
+        state = "writable" if writable else "not writable"
+        print(f"  {mark} {label:<14}: {state}")
+
+    if missing_hints:
+        print("\nTip: Run 'lmn installed' for all 19 tools or 'lmn install <name>' to set up missing tools.")
     return 0
 
 
@@ -378,6 +465,10 @@ def _create_update_backup(install_dir: Path, entry_path: Path) -> Path:
         if pkg_dir.is_dir():
             for file in pkg_dir.rglob("*.py"):
                 zf.write(file, arcname=str(file.relative_to(install_dir)))
+        pkgs_json_dir = install_dir / "packages"
+        if pkgs_json_dir.is_dir():
+            for file in pkgs_json_dir.rglob("*.json"):
+                zf.write(file, arcname=str(file.relative_to(install_dir)))
     return backup_zip
 
 
@@ -448,8 +539,12 @@ def cmd_update(args: argparse.Namespace) -> int:
                     embedded = read_embedded_version(source)
                     if embedded != latest_version:
                         raise ValueError(f"Version mismatch in '{rel_path}' ({embedded} != {latest_version}).")
+            elif rel_path.endswith(".json"):
+                parsed_json = json.loads(payload.decode("utf-8"))
+                if not isinstance(parsed_json, dict):
+                    raise ValueError(f"Package definition '{rel_path}' must be a JSON object.")
             staged[rel_path] = payload
-    except (urllib.error.HTTPError, urllib.error.URLError, TimeoutError, OSError, UnicodeError, SyntaxError, ValueError) as exc:
+    except (urllib.error.HTTPError, urllib.error.URLError, TimeoutError, OSError, UnicodeError, SyntaxError, json.JSONDecodeError, ValueError) as exc:
         error(f"Update verification failed (existing installation untouched): {exc}")
         return 1
 
@@ -544,6 +639,14 @@ def cmd_self_test(_args: argparse.Namespace) -> int:
 
     check("Project scaffolding generator", _test_temp_workspace)
 
+    def _test_packages_registry() -> None:
+        pkgs = load_packages()
+        assert len(pkgs) >= 15, f"Expected >= 15 packages, got {len(pkgs)}"
+        for required_pkg in ("flutter", "python", "node", "java", "kotlin", "git"):
+            assert required_pkg in pkgs, f"Missing packages/{required_pkg}.json"
+
+    check("Packages JSON registry", _test_packages_registry)
+
     def _test_manifest_sync() -> None:
         repo_root = Path(__file__).resolve().parent.parent
         manifest_path = repo_root / "version.json"
@@ -559,6 +662,15 @@ def cmd_self_test(_args: argparse.Namespace) -> int:
                 assert 'APP_NAME = "Lmn Tool"' in src and "def main(" in src, (
                     "lmn missing v1.x updater compatibility markers"
                 )
+            files_map = data.get("files") or {}
+            pkg_dir = repo_root / "packages"
+            if pkg_dir.is_dir():
+                for pkg_file in pkg_dir.glob("*.json"):
+                    rel = f"packages/{pkg_file.name}"
+                    assert rel in files_map, f"Missing {rel} in version.json"
+                    assert files_map[rel] == hashlib.sha256(pkg_file.read_bytes()).hexdigest(), (
+                        f"SHA-256 mismatch for {rel} in version.json"
+                    )
 
     check("Local version.json & v1.x updater compatibility", _test_manifest_sync)
 

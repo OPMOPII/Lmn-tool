@@ -1,0 +1,32 @@
+{
+  "name": "wget",
+  "display_name": "Wget",
+  "description": "Non-interactive network downloader supporting HTTP, HTTPS, and FTP.",
+  "category": "system",
+  "category_label": "System",
+  "order": 2,
+  "binary": "wget",
+  "check": "wget --version",
+  "version_regex": "GNU\\s+Wget\\s+([0-9]+\\.[0-9]+(?:\\.[0-9]+)?)",
+  "required_for": [
+    "Downloading release archives and scripts",
+    "Mirroring files in automation workflows"
+  ],
+  "requirements": [],
+  "homepage": "https://www.gnu.org/software/wget/",
+  "latest_strategy": {
+    "type": "none"
+  },
+  "install": {
+    "termux": ["pkg update -y", "pkg install -y wget"],
+    "linux": ["sudo apt-get update", "sudo apt-get install -y wget"]
+  },
+  "update": {
+    "termux": ["pkg update -y", "pkg upgrade -y wget"],
+    "linux": ["sudo apt-get update", "sudo apt-get install --only-upgrade -y wget"]
+  },
+  "remove": {
+    "termux": ["pkg uninstall -y wget"],
+    "linux": ["sudo apt-get remove -y wget"]
+  }
+}

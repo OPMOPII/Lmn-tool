@@ -1,0 +1,32 @@
+{
+  "name": "android-tools",
+  "display_name": "Android Tools",
+  "description": "Android Debug Bridge (adb) and fastboot tools for device debugging.",
+  "category": "mobile",
+  "category_label": "Mobile Development",
+  "order": 2,
+  "binary": "adb",
+  "check": "adb version",
+  "version_regex": "version\\s+([0-9]+\\.[0-9]+\\.[0-9]+)",
+  "required_for": [
+    "Device debugging via USB/Wi-Fi (lmn adb)",
+    "Installing and testing built APKs"
+  ],
+  "requirements": [],
+  "homepage": "https://developer.android.com/tools/adb",
+  "latest_strategy": {
+    "type": "none"
+  },
+  "install": {
+    "termux": ["pkg update -y", "pkg install -y android-tools"],
+    "linux": ["sudo apt-get update", "sudo apt-get install -y android-tools-adb android-tools-fastboot"]
+  },
+  "update": {
+    "termux": ["pkg update -y", "pkg upgrade -y android-tools"],
+    "linux": ["sudo apt-get update", "sudo apt-get install --only-upgrade -y android-tools-adb"]
+  },
+  "remove": {
+    "termux": ["pkg uninstall -y android-tools"],
+    "linux": ["sudo apt-get remove -y android-tools-adb android-tools-fastboot"]
+  }
+}

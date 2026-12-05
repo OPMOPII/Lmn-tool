@@ -1,0 +1,43 @@
+{
+  "name": "flutter",
+  "display_name": "Flutter",
+  "description": "Google's UI toolkit for building natively compiled mobile, web, and desktop apps.",
+  "category": "mobile",
+  "category_label": "Mobile Development",
+  "order": 1,
+  "binary": "flutter",
+  "check": "flutter --version",
+  "version_regex": "Flutter\\s+([0-9]+\\.[0-9]+\\.[0-9]+)",
+  "required_for": [
+    "Flutter apps",
+    "Android development",
+    "Cross platform apps"
+  ],
+  "requirements": ["git", "curl", "unzip"],
+  "homepage": "https://flutter.dev/",
+  "latest_strategy": {
+    "type": "flutter_releases",
+    "url": "https://storage.googleapis.com/flutter_infra_release/releases/releases_linux.json"
+  },
+  "install": {
+    "termux": [
+      "mkdir -p \"$HOME/.local/share\" \"$HOME/.local/bin\"",
+      "git clone --depth 1 -b stable https://github.com/flutter/flutter.git \"$HOME/.local/share/flutter\"",
+      "ln -sf \"$HOME/.local/share/flutter/bin/flutter\" \"$HOME/.local/bin/flutter\""
+    ],
+    "linux": [
+      "mkdir -p \"$HOME/.local/share\" \"$HOME/.local/bin\"",
+      "git clone --depth 1 -b stable https://github.com/flutter/flutter.git \"$HOME/.local/share/flutter\"",
+      "ln -sf \"$HOME/.local/share/flutter/bin/flutter\" \"$HOME/.local/bin/flutter\""
+    ],
+    "notes": "On Termux, Flutter desktop/ARM64 builds may require proot-distro Ubuntu for full Android SDK toolchain support."
+  },
+  "update": {
+    "termux": ["flutter upgrade"],
+    "linux": ["flutter upgrade"]
+  },
+  "remove": {
+    "termux": ["rm -rf \"$HOME/.local/share/flutter\" \"$HOME/.local/bin/flutter\""],
+    "linux": ["rm -rf \"$HOME/.local/share/flutter\" \"$HOME/.local/bin/flutter\""]
+  }
+}

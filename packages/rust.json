@@ -1,0 +1,33 @@
+{
+  "name": "rust",
+  "display_name": "Rust",
+  "description": "Systems programming language (rustc & cargo) focused on safety and speed.",
+  "category": "languages",
+  "category_label": "Languages",
+  "order": 6,
+  "binary": "rustc",
+  "check": "rustc --version",
+  "version_regex": "rustc\\s+([0-9]+\\.[0-9]+\\.[0-9]+)",
+  "required_for": [
+    "Rust CLI tools and libraries",
+    "High-performance native extensions"
+  ],
+  "requirements": ["curl"],
+  "homepage": "https://www.rust-lang.org/",
+  "latest_strategy": {
+    "type": "github_release",
+    "repo": "rust-lang/rust"
+  },
+  "install": {
+    "termux": ["pkg update -y", "pkg install -y rust"],
+    "linux": ["curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y"]
+  },
+  "update": {
+    "termux": ["pkg update -y", "pkg upgrade -y rust"],
+    "linux": ["rustup update"]
+  },
+  "remove": {
+    "termux": ["pkg uninstall -y rust"],
+    "linux": ["rustup self uninstall -y"]
+  }
+}

@@ -13,6 +13,7 @@ from pathlib import Path
 from typing import Optional
 
 from lmn_tool import VERSION
+from lmn_tool.installer import ensure_tool_installed, inspect_package_status, resolve_package
 from lmn_tool.utils import (
     error,
     get_projects_root,
@@ -30,11 +31,20 @@ from lmn_tool.utils import (
 PROJECT_TYPES = ["Android", "Website", "Script", "Library", "CLI Tool"]
 
 LANGUAGES_BY_TYPE: dict[str, list[str]] = {
-    "Android": ["Kotlin", "Java", "Compose", "XML"],
+    "Android": ["Kotlin", "Java", "Flutter"],
     "Website": ["HTML/CSS/JS", "React", "Next.js", "Vite"],
     "Script": ["Python", "Bash", "Node.js", "Go"],
     "Library": ["Python", "Node.js", "Kotlin"],
     "CLI Tool": ["Python", "Node.js", "Bash", "Go"],
+}
+
+RECOMMENDED_TOOLS_BY_LANG: dict[str, str] = {
+    "Flutter": "flutter",
+    "Node.js": "node",
+    "React": "node",
+    "Next.js": "node",
+    "Vite": "node",
+    "Go": "go",
 }
 
 
@@ -46,6 +56,8 @@ def _slugify(name: str) -> str:
 def _default_package(name: str, project_type: str, language: str) -> str:
     slug = re.sub(r"[^a-zA-Z0-9]+", "_", name.strip()).strip("_").lower() or "myapp"
     prefix = str(load_config().get("package_prefix") or "com.lmn")
+    if language == "Flutter":
+        return slug
     if project_type == "Android" or language == "Kotlin":
         compact = slug.replace("_", "")
         return f"{prefix}.{compact}"
@@ -80,15 +92,71 @@ def scaffold_project(
         )
 
     (target / ".gitignore").write_text(
-        "__pycache__/\n*.py[cod]\n.env\n.venv/\nnode_modules/\ndist/\nbuild/\n.gradle/\n*.apk\n",
+        "__pycache__/\n*.py[cod]\n.env\n.venv/\nnode_modules/\ndist/\nbuild/\n.gradle/\n*.apk\n.dart_tool/\n.flutter-plugins\n",
         encoding="utf-8",
     )
 
     src_dir = target / "src"
-    if with_src:
+    if with_src and language != "Flutter":
         src_dir.mkdir(exist_ok=True)
 
-    if project_type == "Android":
+    if project_type == "Android" and language == "Flutter":
+        dart_pkg = re.sub(r"[^a-z0-9_]", "_", package_name.lower()).strip("_") or "my_flutter_app"
+        if dart_pkg[0].isdigit():
+            dart_pkg = f"app_{dart_pkg}"
+        (target / "pubspec.yaml").write_text(
+            f"name: {dart_pkg}\n"
+            f"description: {name} Flutter application.\n"
+            "publish_to: 'none'\n"
+            "version: 1.0.0+1\n\n"
+            "environment:\n"
+            "  sdk: '>=3.3.0 <4.0.0'\n\n"
+            "dependencies:\n"
+            "  flutter:\n"
+            "    sdk: flutter\n\n"
+            "dev_dependencies:\n"
+            "  flutter_test:\n"
+            "    sdk: flutter\n\n"
+            "flutter:\n"
+            "  uses-material-design: true\n",
+            encoding="utf-8",
+        )
+        lib_dir = target / "lib"
+        test_dir = target / "test"
+        lib_dir.mkdir(exist_ok=True)
+        test_dir.mkdir(exist_ok=True)
+        if runnable:
+            (lib_dir / "main.dart").write_text(
+                "import 'package:flutter/material.dart';\n\n"
+                "void main() => runApp(const LmnFlutterApp());\n\n"
+                "class LmnFlutterApp extends StatelessWidget {\n"
+                "  const LmnFlutterApp({super.key});\n\n"
+                "  @override\n"
+                "  Widget build(BuildContext context) {\n"
+                "    return MaterialApp(\n"
+                f"      title: '{name}',\n"
+                "      home: Scaffold(\n"
+                f"        appBar: AppBar(title: const Text('{name}')),\n"
+                f"        body: const Center(child: Text('Hello from {name}!')),\n"
+                "      ),\n"
+                "    );\n"
+                "  }\n"
+                "}\n",
+                encoding="utf-8",
+            )
+            (test_dir / "widget_test.dart").write_text(
+                "import 'package:flutter_test/flutter_test.dart';\n"
+                f"import 'package:{dart_pkg}/main.dart';\n\n"
+                "void main() {\n"
+                "  testWidgets('App renders title', (WidgetTester tester) async {\n"
+                "    await tester.pumpWidget(const LmnFlutterApp());\n"
+                f"    expect(find.text('{name}'), findsOneWidget);\n"
+                "  });\n"
+                "}\n",
+                encoding="utf-8",
+            )
+
+    elif project_type == "Android":
         pkg_path = Path(*package_name.split("."))
         java_root = target / "app" / "src" / "main" / "java" / pkg_path
         res_layout = target / "app" / "src" / "main" / "res" / "layout"
@@ -311,6 +379,18 @@ def cmd_new(args: argparse.Namespace) -> int:
         project_type = getattr(args, "type", None) or prompt_choice("1) What type of project?", PROJECT_TYPES, 0)
         langs = LANGUAGES_BY_TYPE.get(project_type, ["Python"])
         language = getattr(args, "lang", None) or prompt_choice(f"2) Choose language / stack for {project_type}:", langs, 0)
+
+        req_pkg = RECOMMENDED_TOOLS_BY_LANG.get(language)
+        if req_pkg:
+            if language == "Flutter" and getattr(args, "lang", None) is None:
+                if not ensure_tool_installed(req_pkg):
+                    warn("Skipped installing Flutter. Run 'lmn install flutter' anytime.")
+            else:
+                spec = resolve_package(req_pkg)
+                if spec:
+                    installed, _, _ = inspect_package_status(spec)
+                    if not installed:
+                        warn(f"{spec['display_name']} is not installed yet. Install anytime with: lmn install {spec['name']}")
 
         default_pkg = _default_package(folder_name, project_type, language)
         package_name = getattr(args, "pkg", None) or prompt_text("3) Package / module name", default_pkg)

@@ -9,7 +9,7 @@ import { generateAiText } from './geminiService.ts';
 
 const execFileAsync = promisify(execFile);
 
-export const VERSION = '2.0.1';
+export const VERSION = '2.1.0';
 export const APP_NAME = 'Lmn Tool';
 export const UPDATE_REPO = 'OPMOPII/Lmn-tool';
 export const UPDATE_BRANCH = 'main';
@@ -29,6 +29,7 @@ export interface WizardState {
     | 'name'
     | 'type'
     | 'lang'
+    | 'check-tool'
     | 'pkg'
     | 'readme'
     | 'git'
@@ -58,10 +59,13 @@ export interface CommandResult {
       | 'notes-clear-confirm'
       | 'create-name'
       | 'notes-add'
+      | 'install-action'
+      | 'remove-confirm'
       | 'wizard';
     promptLabel?: string;
     options?: string[];
     defaultValue?: string;
+    pkgName?: string;
     wizard?: WizardState;
     clearScreen?: boolean;
   };
@@ -85,7 +89,7 @@ const DEFAULT_CONFIG: LmnConfig = {
 
 const PROJECT_TYPES = ['Android', 'Website', 'Script', 'Library', 'CLI Tool'];
 const LANGUAGES_BY_TYPE: Record<string, string[]> = {
-  Android: ['Kotlin', 'Java', 'Compose', 'XML'],
+  Android: ['Kotlin', 'Java', 'Flutter'],
   Website: ['HTML/CSS/JS', 'React', 'Next.js', 'Vite'],
   Script: ['Python', 'Bash', 'Node.js', 'Go'],
   Library: ['Python', 'Node.js', 'Kotlin'],
@@ -106,6 +110,10 @@ function warn(message: string): string {
 
 function errLine(message: string): string {
   return paint('[ERR] ', '31;1') + message;
+}
+
+function infoLine(message: string): string {
+  return paint('[*]  ', '36;1') + message;
 }
 
 function title(message: string): string {
@@ -251,7 +259,7 @@ const HELP_SECTIONS: Record<string, HelpSection> = {
       ['help [section]', 'Show grouped commands or filter by section'],
       ['version', 'Show Lmn Tool version'],
       ['update [--check]', 'Check and verify updates from GitHub'],
-      ['doctor', 'Check installed Termux/Linux dev tools'],
+      ['doctor', 'Full check: tools, storage & permissions'],
       ['config [show|get|set|reset]', 'Inspect or update configuration'],
       ['self-test', 'Run built-in verification & smoke tests'],
     ],
@@ -265,6 +273,15 @@ const HELP_SECTIONS: Record<string, HelpSection> = {
       ['rename <old> <new>', 'Rename a project folder'],
       ['delete <name> [-y]', 'Delete a project folder'],
       ['search <query>', 'Search projects by name'],
+    ],
+  },
+  install: {
+    label: 'Install Manager',
+    commands: [
+      ['install <package>', 'Check, install, or update a dev tool'],
+      ['install --help', 'List all available languages, SDKs & tools'],
+      ['installed', 'Show installed vs missing dev tools'],
+      ['remove <package>', 'Remove a tool with confirmation prompt'],
     ],
   },
   github: {
@@ -288,6 +305,23 @@ const HELP_SECTIONS: Record<string, HelpSection> = {
       ['adb <args...>', 'Run adb (default: adb devices)'],
     ],
   },
+  flutter: {
+    label: 'Flutter',
+    commands: [
+      ['flutter doctor', 'Check Flutter SDK & targets'],
+      ['flutter devices', 'List connected Flutter devices'],
+      ['flutter build [target]', 'Build Flutter app (default: apk)'],
+      ['flutter run', 'Run Flutter app'],
+    ],
+  },
+  web: {
+    label: 'Web Development',
+    commands: [
+      ['web serve [dir]', 'Preview static web project'],
+      ['web dev', 'Inspect package.json dev script'],
+      ['web build', 'Inspect package.json build script'],
+    ],
+  },
   ai: {
     label: 'AI Assistant',
     commands: [
@@ -301,11 +335,11 @@ const HELP_SECTIONS: Record<string, HelpSection> = {
   package: {
     label: 'Package Manager',
     commands: [
-      ['pkg install <pkgs...>', 'Install packages via pkg/apt/pip/npm'],
-      ['pkg uninstall <pkgs...>', 'Uninstall packages'],
-      ['pkg update', 'Update package manager indexes'],
-      ['pkg search <query>', 'Search available packages'],
-      ['pkg list', 'List installed packages'],
+      ['pkg install <pkgs...>', 'Install OS packages via pkg/apt/pip/npm'],
+      ['pkg uninstall <pkgs...>', 'Uninstall OS packages'],
+      ['pkg update', 'Update OS package manager indexes'],
+      ['pkg search <query>', 'Search OS packages'],
+      ['pkg list', 'List OS-installed packages'],
     ],
   },
   system: {
@@ -340,10 +374,16 @@ const SECTION_ALIASES: Record<string, string> = {
   basics: 'core',
   project: 'project',
   projects: 'project',
+  install: 'install',
+  installer: 'install',
   github: 'github',
   git: 'github',
   android: 'android',
+  flutter: 'flutter',
+  web: 'web',
   ai: 'ai',
+  development: 'development',
+  dev: 'development',
   package: 'package',
   packages: 'package',
   pkg: 'package',
@@ -399,18 +439,32 @@ function formatHelpItems(commands: Array<[string, string]>, cols: number): strin
 function showHelp(section?: string, cols = 80): { stdout: string; stderr: string; exitCode: number } {
   if (section) {
     const key = SECTION_ALIASES[section.toLowerCase()];
+    if (key === 'development') {
+      const lines = [title('Development (android, flutter, web, ai)')];
+      for (const devKey of ['android', 'flutter', 'web', 'ai']) {
+        const sec = HELP_SECTIONS[devKey];
+        lines.push(title(`${sec.label}  [${devKey}]`));
+        lines.push(...formatHelpItems(sec.commands, cols));
+      }
+      lines.push(`\nTip: Run ${paint('lmn help', '36')} to view all groups.`);
+      return { stdout: lines.join('\n'), stderr: '', exitCode: 0 };
+    }
     if (!key || !HELP_SECTIONS[key]) {
       return {
         stdout: '',
         stderr:
           errLine(`Unknown help section: '${section}'.`) +
-          `\nAvailable sections: ${Object.keys(HELP_SECTIONS).join(', ')}`,
+          `\nAvailable sections: ${[...Object.keys(HELP_SECTIONS), 'development'].join(', ')}`,
         exitCode: 2,
       };
     }
     const sec = HELP_SECTIONS[key];
     const lines = [title(sec.label), ...formatHelpItems(sec.commands, cols)];
-    lines.push(`\nTip: Run ${paint('lmn help', '36')} to view all groups.`);
+    if (key === 'install') {
+      lines.push(`\nTip: Run ${paint('lmn install --help', '36')} to list all 19 managed packages.`);
+    } else {
+      lines.push(`\nTip: Run ${paint('lmn help', '36')} to view all groups.`);
+    }
     return { stdout: lines.join('\n'), stderr: '', exitCode: 0 };
   }
 
@@ -421,11 +475,11 @@ function showHelp(section?: string, cols = 80): { stdout: string; stderr: string
       ? [
           'Usage: lmn <cmd>  |  lmn <group> <cmd>',
           'Filter: lmn help <section>',
-          ...wrapWords(`Sections: ${Object.keys(HELP_SECTIONS).join(', ')}`, Math.max(24, cols - 1)),
+          ...wrapWords(`Sections: ${[...Object.keys(HELP_SECTIONS), 'development'].join(', ')}`, Math.max(24, cols - 1)),
         ]
       : [
           'Usage: lmn <command> [options]  |  lmn <group> <command> [options]',
-          'Filter by group: lmn help <core|project|github|android|ai|package|system|utils>',
+          'Filter: lmn help <core|project|install|development|github|android|flutter|web|ai|system|utils>',
         ]),
   ];
 
@@ -435,11 +489,11 @@ function showHelp(section?: string, cols = 80): { stdout: string; stderr: string
   }
 
   lines.push('\nExamples:');
+  lines.push('  lmn install flutter');
+  lines.push('  lmn installed');
   lines.push('  lmn new my app');
-  lines.push('  lmn help android');
-  lines.push('  lmn github status');
-  lines.push('  lmn ai ask "Explain Termux PATH"');
-  lines.push('  lmn update --check');
+  lines.push('  lmn help install');
+  lines.push('  lmn doctor');
   return { stdout: lines.join('\n'), stderr: '', exitCode: 0 };
 }
 
@@ -470,62 +524,238 @@ async function whichExecutable(name: string): Promise<string | null> {
   }
 }
 
-async function cmdDoctor(cols = 80): Promise<{ stdout: string; stderr: string; exitCode: number }> {
-  const detailCap = Math.max(16, cols - 19);
-  const checks: Array<{ name: string; cmd: string; args: string[] }> = [
-    { name: 'node', cmd: process.execPath, args: ['--version'] },
-    { name: 'npm', cmd: 'npm', args: ['--version'] },
-    { name: 'python', cmd: 'python3', args: ['--version'] },
-    { name: 'git', cmd: 'git', args: ['--version'] },
-    { name: 'java', cmd: 'java', args: ['-version'] },
-    { name: 'javac', cmd: 'javac', args: ['-version'] },
-    { name: 'gradle', cmd: 'gradle', args: ['--version'] },
-    { name: 'clang', cmd: 'clang', args: ['--version'] },
-    { name: 'cmake', cmd: 'cmake', args: ['--version'] },
-    { name: 'make', cmd: 'make', args: ['--version'] },
-    { name: 'curl', cmd: 'curl', args: ['--version'] },
-    { name: 'wget', cmd: 'wget', args: ['--version'] },
-    { name: 'zip', cmd: 'zip', args: ['-v'] },
-    { name: 'unzip', cmd: 'unzip', args: ['-v'] },
-    { name: 'adb', cmd: 'adb', args: ['version'] },
-    { name: 'pkg', cmd: 'pkg', args: ['--version'] },
-    { name: 'gh', cmd: 'gh', args: ['--version'] },
-  ];
+interface PackageSpec {
+  name: string;
+  display_name: string;
+  description: string;
+  category: string;
+  category_label: string;
+  order: number;
+  binary: string;
+  binaries?: string[];
+  check: string;
+  version_regex?: string;
+  required_for?: string[];
+  requirements?: string[];
+  homepage?: string;
+  latest_strategy?: { type: string; repo?: string; package?: string; url?: string };
+  install?: { termux?: string[]; linux?: string[]; notes?: string };
+  update?: { termux?: string[]; linux?: string[] };
+  remove?: { termux?: string[]; linux?: string[] };
+}
 
-  const lines: string[] = [title('Environment check')];
-  let found = 0;
-  const results = await Promise.all(
-    checks.map(async (check) => {
-      const binPath =
-        check.name === 'node' ? process.execPath : await whichExecutable(check.cmd);
-      if (!binPath) {
-        return { found: false, line: `${paint('MISSING', '31')}  ${check.name}` };
-      }
-      let detail = 'Installed';
-      try {
-        const res = await execFileAsync(check.cmd, check.args, { timeout: 4000 });
-        const combined = `${res.stdout || ''}\n${res.stderr || ''}`.trim();
-        const firstLine = combined.split(/\r?\n/).find((l) => l.trim().length > 0);
-        if (firstLine) detail = firstLine.trim();
-      } catch (err: unknown) {
-        const execErr = err as { stdout?: string; stderr?: string };
-        const combined = `${execErr.stdout || ''}\n${execErr.stderr || ''}`.trim();
-        const firstLine = combined.split(/\r?\n/).find((l) => l.trim().length > 0);
-        detail = firstLine ? firstLine.trim() : 'Installed';
-      }
-      if (detail.length > detailCap) detail = detail.slice(0, detailCap - 1) + '…';
-      return {
-        found: true,
-        line: `${paint('FOUND', '32')}    ${check.name.padEnd(8, ' ')} ${detail}`,
+const PKG_CATEGORY_ORDER = ['languages', 'mobile', 'web', 'tools', 'system'];
+const PKG_ALIASES: Record<string, string> = {
+  py: 'python',
+  python3: 'python',
+  nodejs: 'node',
+  'node.js': 'node',
+  jdk: 'java',
+  openjdk: 'java',
+  kotlinc: 'kotlin',
+  golang: 'go',
+  rustc: 'rust',
+  cargo: 'rust',
+  adb: 'android-tools',
+  android: 'android-tools',
+  gh: 'github-cli',
+  github: 'github-cli',
+};
+
+function loadPackageSpecs(): Record<string, PackageSpec> {
+  const pkgDir = path.join(process.cwd(), 'packages');
+  const registry: Record<string, PackageSpec> = {};
+  if (!fs.existsSync(pkgDir)) return registry;
+  for (const file of fs.readdirSync(pkgDir).sort()) {
+    if (!file.endsWith('.json')) continue;
+    try {
+      const parsed = JSON.parse(fs.readFileSync(path.join(pkgDir, file), 'utf-8')) as PackageSpec;
+      const name = String(parsed.name || file.replace(/\.json$/, '')).toLowerCase();
+      registry[name] = {
+        ...parsed,
+        name,
+        display_name: parsed.display_name || name,
+        order: Number(parsed.order ?? 999),
+        binaries: parsed.binaries?.length ? parsed.binaries : [parsed.binary || name],
       };
+    } catch {
+      // ignore invalid json
+    }
+  }
+  return registry;
+}
+
+function resolvePkgSpec(query: string, registry: Record<string, PackageSpec>): PackageSpec | null {
+  const key = query.trim().toLowerCase();
+  if (registry[key]) return registry[key];
+  const alias = PKG_ALIASES[key];
+  return alias && registry[alias] ? registry[alias] : null;
+}
+
+async function inspectPackageStatus(
+  spec: PackageSpec,
+): Promise<{ installed: boolean; version: string; raw: string }> {
+  let foundPath: string | null = null;
+  for (const binName of spec.binaries ?? [spec.binary]) {
+    const resolved = binName === 'node' ? process.execPath : await whichExecutable(binName);
+    if (resolved) {
+      foundPath = resolved;
+      break;
+    }
+  }
+  if (!foundPath) return { installed: false, version: '', raw: '' };
+
+  const parts = (spec.check || `${spec.binary} --version`).split(/\s+/);
+  let raw = 'Installed';
+  try {
+    const res = await execFileAsync(foundPath, parts.slice(1), { timeout: 4000 });
+    const combined = `${res.stdout || ''}\n${res.stderr || ''}`.trim();
+    const first = combined.split(/\r?\n/).find((l) => l.trim().length > 0);
+    if (first) raw = first.trim();
+  } catch (err: unknown) {
+    const execErr = err as { stdout?: string; stderr?: string };
+    const combined = `${execErr.stdout || ''}\n${execErr.stderr || ''}`.trim();
+    const first = combined.split(/\r?\n/).find((l) => l.trim().length > 0);
+    if (first) raw = first.trim();
+  }
+
+  let version = '';
+  if (spec.version_regex) {
+    const m = raw.match(new RegExp(spec.version_regex));
+    if (m?.[1]) version = m[1];
+  }
+  if (!version) {
+    const m = raw.match(/v?(\d+\.\d+(?:\.\d+)?)/);
+    if (m?.[1]) version = m[1];
+  }
+  return { installed: true, version, raw };
+}
+
+async function fetchLatestPkgVersion(spec: PackageSpec): Promise<string | null> {
+  const st = spec.latest_strategy;
+  if (!st || !st.type || st.type === 'none') return null;
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), 3500);
+  try {
+    const headers = { 'User-Agent': `lmn-tool/${VERSION}`, Accept: 'application/json' };
+    if (st.type === 'npm' && st.package) {
+      const r = await fetch(`https://registry.npmjs.org/${st.package}/latest`, { headers, signal: controller.signal });
+      if (!r.ok) return null;
+      const data = (await r.json()) as { version?: string };
+      return data.version ?? null;
+    }
+    if (st.type === 'github_release' && st.repo) {
+      const r = await fetch(`https://api.github.com/repos/${st.repo}/releases/latest`, { headers, signal: controller.signal });
+      if (!r.ok) return null;
+      const data = (await r.json()) as { tag_name?: string };
+      return data.tag_name ? data.tag_name.replace(/^v/, '') : null;
+    }
+    if (st.type === 'flutter_releases' && st.url) {
+      const r = await fetch(st.url, { headers, signal: controller.signal });
+      if (!r.ok) return null;
+      const data = (await r.json()) as { current_release?: { stable?: string }; releases?: Array<{ hash?: string; version?: string }> };
+      const match = data.releases?.find((item) => item.hash === data.current_release?.stable);
+      return match?.version ? match.version.replace(/^v/, '') : null;
+    }
+    if (st.type === 'node_lts' && st.url) {
+      const r = await fetch(st.url, { headers, signal: controller.signal });
+      if (!r.ok) return null;
+      const data = (await r.json()) as Array<{ lts?: unknown; version?: string }>;
+      const item = data.find((d) => Boolean(d.lts));
+      return item?.version ? item.version.replace(/^v/, '') : null;
+    }
+  } catch {
+    return null;
+  } finally {
+    clearTimeout(timer);
+  }
+  return null;
+}
+
+const DOCTOR_CORE_PACKAGES = [
+  'python',
+  'git',
+  'java',
+  'kotlin',
+  'flutter',
+  'gradle',
+  'node',
+  'npm',
+  'android-tools',
+];
+
+async function cmdDoctor(cols = 80): Promise<{ stdout: string; stderr: string; exitCode: number }> {
+  const registry = loadPackageSpecs();
+  const lines: string[] = [title('Lmn Doctor — Environment Health'), `\n${paint('Development Tools:', '36;1')}`];
+  let found = 0;
+
+  const statuses = await Promise.all(
+    DOCTOR_CORE_PACKAGES.map(async (pkgName) => {
+      const spec = registry[pkgName];
+      if (!spec) return null;
+      const st = await inspectPackageStatus(spec);
+      return { spec, st };
     }),
   );
 
-  for (const item of results) {
-    if (item.found) found += 1;
-    lines.push(item.line);
+  for (const item of statuses) {
+    if (!item) continue;
+    const { spec, st } = item;
+    if (st.installed) {
+      found += 1;
+      let verLabel = st.version || st.raw;
+      const maxLen = Math.max(12, cols - 24);
+      if (verLabel.length > maxLen) verLabel = verLabel.slice(0, maxLen - 1) + '…';
+      lines.push(`  ${paint('✓', '32;1')} ${spec.display_name.padEnd(14, ' ')} ${verLabel}`);
+    } else if (cols >= 56) {
+      lines.push(`  ${paint('✗', '31')} ${spec.display_name.padEnd(14, ' ')} Install: lmn install ${spec.name}`);
+    } else {
+      lines.push(`  ${paint('✗', '31')} ${spec.display_name}`);
+      lines.push(`      -> lmn install ${spec.name}`);
+    }
   }
-  lines.push(`\nDetected ${found} of ${checks.length} tools.`);
+  lines.push(`\nDetected ${found} of ${DOCTOR_CORE_PACKAGES.length} core tools.`);
+
+  lines.push(`\n${paint('Storage:', '36;1')}`);
+  try {
+    const st = fs.statfsSync(LMN_HOME);
+    const total = Number(st.blocks) * Number(st.bsize);
+    const free = Number(st.bavail) * Number(st.bsize);
+    const mark = free >= 500 * 1024 * 1024 ? paint('✓', '32;1') : paint('!', '33;1');
+    lines.push(`  ${mark} Disk (~)        : ${humanBytes(free)} free / ${humanBytes(total)} total`);
+  } catch {
+    lines.push(`  ${paint('✗', '31')} Could not read disk usage.`);
+  }
+
+  lines.push(`\n${paint('Permissions & Paths:', '36;1')}`);
+  const lmnEntry = path.join(process.cwd(), 'lmn');
+  if (fs.existsSync(lmnEntry)) {
+    try {
+      fs.accessSync(lmnEntry, fs.constants.X_OK);
+      lines.push(`  ${paint('✓', '32;1')} CLI entrypoint : executable`);
+    } catch {
+      lines.push(`  ${paint('✗', '31')} CLI entrypoint : run chmod +x ./lmn`);
+    }
+  }
+  for (const [label, dir] of [
+    ['Projects dir', PROJECTS_DIR],
+    ['Backups dir', BACKUPS_DIR],
+    ['Config dir', CONFIG_DIR],
+  ] as const) {
+    let probe = dir;
+    while (!fs.existsSync(probe) && path.dirname(probe) !== probe) {
+      probe = path.dirname(probe);
+    }
+    let writable = false;
+    try {
+      fs.accessSync(probe, fs.constants.W_OK);
+      writable = true;
+    } catch {
+      writable = false;
+    }
+    lines.push(`  ${writable ? paint('✓', '32;1') : paint('✗', '31')} ${label.padEnd(14, ' ')}: ${writable ? 'writable' : 'not writable'}`);
+  }
+  lines.push("\nTip: Run 'lmn installed' for all 19 tools or 'lmn install <name>' to inspect setup steps.");
   return { stdout: lines.join('\n'), stderr: '', exitCode: 0 };
 }
 
@@ -597,8 +827,12 @@ async function cmdSelfTest(): Promise<{ stdout: string; stderr: string; exitCode
   check('Human bytes formatting', () => {
     if (humanBytes(1024) !== '1.0 KB') throw new Error('Expected 1.0 KB');
   });
-  check('All 8 help sections populated', () => {
-    if (Object.keys(HELP_SECTIONS).length < 8) throw new Error('Missing sections');
+  check('All help sections populated', () => {
+    if (Object.keys(HELP_SECTIONS).length < 10) throw new Error('Missing sections');
+  });
+  check('Packages JSON registry', () => {
+    const pkgs = loadPackageSpecs();
+    if (Object.keys(pkgs).length < 15) throw new Error('Expected >= 15 packages/*.json files');
   });
   check('Configuration loader', () => {
     const cfg = loadConfig();
@@ -610,6 +844,7 @@ async function cmdSelfTest(): Promise<{ stdout: string; stderr: string; exitCode
       const data = JSON.parse(fs.readFileSync(manifestPath, 'utf-8')) as {
         version?: string;
         sha256?: string;
+        files?: Record<string, string>;
       };
       if (data.version !== VERSION) {
         throw new Error(`version.json (${data.version}) != ${VERSION}`);
@@ -824,6 +1059,7 @@ function slugify(name: string): string {
 function defaultPackageName(name: string, projectType: string, language: string): string {
   const cfg = loadConfig();
   const slug = name.trim().toLowerCase().replace(/[^a-z0-9]+/g, '_').replace(/^_+|_+$/g, '') || 'myapp';
+  if (language === 'Flutter') return slug;
   if (projectType === 'Android' || language === 'Kotlin') {
     return `${cfg.package_prefix}.${slug.replaceAll('_', '')}`;
   }
@@ -857,14 +1093,36 @@ export function scaffoldProjectFiles(opts: {
 
   fs.writeFileSync(
     path.join(target, '.gitignore'),
-    '__pycache__/\n*.py[cod]\n.env\n.venv/\nnode_modules/\ndist/\nbuild/\n.gradle/\n*.apk\n',
+    '__pycache__/\n*.py[cod]\n.env\n.venv/\nnode_modules/\ndist/\nbuild/\n.gradle/\n*.apk\n.dart_tool/\n.flutter-plugins\n',
     'utf-8',
   );
 
   const srcDir = path.join(target, 'src');
-  if (opts.withSrc) fs.mkdirSync(srcDir, { recursive: true });
+  if (opts.withSrc && opts.language !== 'Flutter') fs.mkdirSync(srcDir, { recursive: true });
 
-  if (opts.projectType === 'Android') {
+  if (opts.projectType === 'Android' && opts.language === 'Flutter') {
+    let dartPkg = opts.packageName.toLowerCase().replace(/[^a-z0-9_]/g, '_').replace(/^_+|_+$/g, '') || 'my_flutter_app';
+    if (/^\d/.test(dartPkg)) dartPkg = `app_${dartPkg}`;
+    fs.writeFileSync(
+      path.join(target, 'pubspec.yaml'),
+      `name: ${dartPkg}\ndescription: ${opts.name} Flutter application.\npublish_to: 'none'\nversion: 1.0.0+1\n\nenvironment:\n  sdk: '>=3.3.0 <4.0.0'\n\ndependencies:\n  flutter:\n    sdk: flutter\n\ndev_dependencies:\n  flutter_test:\n    sdk: flutter\n\nflutter:\n  uses-material-design: true\n`,
+      'utf-8',
+    );
+    fs.mkdirSync(path.join(target, 'lib'), { recursive: true });
+    fs.mkdirSync(path.join(target, 'test'), { recursive: true });
+    if (opts.runnable) {
+      fs.writeFileSync(
+        path.join(target, 'lib', 'main.dart'),
+        `import 'package:flutter/material.dart';\n\nvoid main() => runApp(const LmnFlutterApp());\n\nclass LmnFlutterApp extends StatelessWidget {\n  const LmnFlutterApp({super.key});\n\n  @override\n  Widget build(BuildContext context) {\n    return MaterialApp(\n      title: '${opts.name}',\n      home: Scaffold(\n        appBar: AppBar(title: const Text('${opts.name}')),\n        body: const Center(child: Text('Hello from ${opts.name}!')),\n      ),\n    );\n  }\n}\n`,
+        'utf-8',
+      );
+      fs.writeFileSync(
+        path.join(target, 'test', 'widget_test.dart'),
+        `import 'package:flutter_test/flutter_test.dart';\nimport 'package:${dartPkg}/main.dart';\n\nvoid main() {\n  testWidgets('App renders title', (WidgetTester tester) async {\n    await tester.pumpWidget(const LmnFlutterApp());\n    expect(find.text('${opts.name}'), findsOneWidget);\n  });\n}\n`,
+        'utf-8',
+      );
+    }
+  } else if (opts.projectType === 'Android') {
     const pkgParts = opts.packageName.split('.');
     const javaRoot = path.join(target, 'app', 'src', 'main', 'java', ...pkgParts);
     const resLayout = path.join(target, 'app', 'src', 'main', 'res', 'layout');
@@ -1152,12 +1410,47 @@ export async function advanceWizardStep(
       }
       chosen = byNum ?? byName!;
     }
+    if (chosen === 'Flutter') {
+      const registry = loadPackageSpecs();
+      const flutterSpec = registry.flutter;
+      const status = flutterSpec ? await inspectPackageStatus(flutterSpec) : { installed: false, version: '', raw: '' };
+      if (!status.installed) {
+        return finish(
+          `Checking Flutter...\n${warn('Flutter is required.')}\nInstall now? [y/n]`,
+          '',
+          0,
+          {
+            promptType: 'wizard',
+            promptLabel: 'Install Flutter now? [Y/n]: ',
+            options: ['Yes', 'No'],
+            wizard: { ...wizard, step: 'check-tool', language: chosen },
+          },
+        );
+      }
+    }
     const defPkg = defaultPackageName(wizard.name ?? 'app', wizard.projectType ?? 'Script', chosen);
     return finish(`3) Package / module name (default: ${defPkg}):`, '', 0, {
       promptType: 'wizard',
       promptLabel: `Package [${defPkg}]: `,
       defaultValue: defPkg,
       wizard: { ...wizard, step: 'pkg', language: chosen },
+    });
+  }
+
+  if (wizard.step === 'check-tool') {
+    const yes = !trimmed || ['y', 'yes', '1', 'true'].includes(trimmed.toLowerCase());
+    const registry = loadPackageSpecs();
+    const flutterSpec = registry.flutter;
+    const stepsText = (flutterSpec?.install?.termux ?? []).map((s) => `  $ ${s}`).join('\n');
+    const note = yes
+      ? `${infoLine('Termux/Linux install steps for Flutter:')}\n${stepsText}\n${warn('In web sandbox, run "lmn install flutter" on Termux/Linux to download SDK; continuing scaffolding.')}`
+      : warn("Skipped Flutter install. You can install later via: lmn install flutter");
+    const defPkg = defaultPackageName(wizard.name ?? 'app', wizard.projectType ?? 'Android', wizard.language ?? 'Flutter');
+    return finish(`${note}\n\n3) Package / module name (default: ${defPkg}):`, '', 0, {
+      promptType: 'wizard',
+      promptLabel: `Package [${defPkg}]: `,
+      defaultValue: defPkg,
+      wizard: { ...wizard, step: 'pkg' },
     });
   }
 
@@ -1573,6 +1866,268 @@ async function cmdAi(sub: string, args: string[]): Promise<{ stdout: string; std
     const msg = err instanceof Error ? err.message : String(err);
     return { stdout: '', stderr: errLine(`AI error: ${msg}`), exitCode: 1 };
   }
+}
+
+function renderInstallHelp(cols = 80): { stdout: string; stderr: string; exitCode: number } {
+  const registry = loadPackageSpecs();
+  const byCat: Record<string, PackageSpec[]> = {};
+  const labels: Record<string, string> = {};
+  for (const spec of Object.values(registry)) {
+    labels[spec.category] = spec.category_label;
+    (byCat[spec.category] ??= []).push(spec);
+  }
+  const lines = [title('Lmn Install Manager'), '\nAvailable packages:'];
+  for (const cat of PKG_CATEGORY_ORDER) {
+    const list = byCat[cat];
+    if (!list?.length) continue;
+    list.sort((a, b) => a.order - b.order || a.name.localeCompare(b.name));
+    lines.push(`\n${paint(`${labels[cat]}:`, '36;1')}`);
+    for (const wrapped of wrapWords(list.map((i) => i.name).join('  '), Math.max(24, cols - 4))) {
+      lines.push(`  ${wrapped}`);
+    }
+  }
+  lines.push('\nCommands:');
+  const cmds: Array<[string, string]> = [
+    ['lmn install <package>', 'Check, install, or update a tool'],
+    ['lmn installed', 'Show installed vs missing dev tools'],
+    ['lmn remove <package>', 'Remove a tool with confirmation'],
+  ];
+  if (cols < 64) {
+    for (const [usage, desc] of cmds) {
+      lines.push(`  ${paint(usage, '32;1')}`);
+      for (const wrapped of wrapWords(desc, Math.max(24, cols - 4))) {
+        lines.push(`    ${wrapped}`);
+      }
+    }
+  } else {
+    for (const [usage, desc] of cmds) {
+      lines.push(`  ${usage.padEnd(24, ' ')} ${desc}`);
+    }
+  }
+  return { stdout: lines.join('\n'), stderr: '', exitCode: 0 };
+}
+
+async function cmdInstalled(cols = 80): Promise<{ stdout: string; stderr: string; exitCode: number }> {
+  const registry = loadPackageSpecs();
+  const byCat: Record<string, PackageSpec[]> = {};
+  const labels: Record<string, string> = {};
+  for (const spec of Object.values(registry)) {
+    labels[spec.category] = spec.category_label;
+    (byCat[spec.category] ??= []).push(spec);
+  }
+
+  const lines = [title('Installed Development Environment')];
+  let installedCount = 0;
+  let totalCount = 0;
+
+  for (const cat of PKG_CATEGORY_ORDER) {
+    const list = byCat[cat];
+    if (!list?.length) continue;
+    list.sort((a, b) => a.order - b.order || a.name.localeCompare(b.name));
+    lines.push(`\n${paint(`${labels[cat]}:`, '36;1')}`);
+    const statuses = await Promise.all(list.map((spec) => inspectPackageStatus(spec).then((st) => ({ spec, st }))));
+    for (const { spec, st } of statuses) {
+      totalCount += 1;
+      if (st.installed) {
+        installedCount += 1;
+        const ver = st.version ? ` ${st.version}` : '';
+        lines.push(`  ${paint('✓', '32;1')} ${spec.display_name}${ver}`);
+      } else {
+        const hint = cols >= 54 ? ` (lmn install ${spec.name})` : '';
+        lines.push(`  ${paint('✗', '31')} ${spec.display_name}${hint}`);
+      }
+    }
+  }
+  lines.push(`\nDetected ${installedCount} of ${totalCount} managed tools.`);
+  return { stdout: lines.join('\n'), stderr: '', exitCode: 0 };
+}
+
+async function cmdInstall(
+  args: string[],
+  cols = 80,
+): Promise<{ stdout: string; stderr: string; exitCode: number; meta?: CommandResult['meta'] }> {
+  if (args.length === 0 || args.includes('--help') || args.includes('-h')) {
+    return renderInstallHelp(cols);
+  }
+  const showInfo = args.includes('--info');
+  const autoYes = args.includes('-y') || args.includes('--yes');
+  const pkgArg = args.find((a) => !a.startsWith('-'));
+  if (!pkgArg) return renderInstallHelp(cols);
+
+  const registry = loadPackageSpecs();
+  const spec = resolvePkgSpec(pkgArg, registry);
+  if (!spec) {
+    return {
+      stdout: '',
+      stderr: errLine(`Unknown package: '${pkgArg}'. Run 'lmn install --help' to list managed packages.`),
+      exitCode: 2,
+    };
+  }
+
+  if (showInfo) {
+    const lines = [
+      title(`${spec.display_name} (${spec.name})`),
+      spec.description,
+      ...(spec.homepage ? [`Homepage    : ${spec.homepage}`] : []),
+      `Requires    : ${spec.requirements?.length ? spec.requirements.join(', ') : 'None'}`,
+      ...(spec.required_for?.length ? ['Required for:', ...spec.required_for.map((r) => `  - ${r}`)] : []),
+      'Termux steps:',
+      ...(spec.install?.termux ?? []).map((s) => `  $ ${s}`),
+      'Linux steps:',
+      ...(spec.install?.linux ?? []).map((s) => `  $ ${s}`),
+      `\nInstall ${spec.display_name} now?`,
+    ];
+    return {
+      stdout: lines.join('\n'),
+      stderr: '',
+      exitCode: 0,
+      meta: {
+        promptType: 'install-action',
+        promptLabel: `Install ${spec.display_name}? [y/n]: `,
+        options: ['Yes', 'No'],
+        pkgName: spec.name,
+      },
+    };
+  }
+
+  const lines = [`Checking ${spec.display_name}...`];
+  const st = await inspectPackageStatus(spec);
+
+  if (st.installed) {
+    lines.push(`${paint('✓', '32;1')} ${spec.display_name} installed`);
+    lines.push(`Current version: ${st.raw || st.version}`);
+    lines.push('\nChecking updates...');
+    const latest = await fetchLatestPkgVersion(spec);
+    if (autoYes) {
+      const steps = spec.update?.linux ?? spec.update?.termux ?? [];
+      lines.push(infoLine(`Update command(s) for ${spec.display_name}:`));
+      for (const s of steps) lines.push(`  $ ${s}`);
+      lines.push(warn('Run "lmn install ' + spec.name + '" on your Termux/Linux device to apply OS updates directly.'));
+      return { stdout: lines.join('\n'), stderr: '', exitCode: 0 };
+    }
+    if (latest && st.version && latest !== st.version) {
+      lines.push('A newer version is available.');
+      lines.push(`Installed: ${st.version}`);
+      lines.push(`Latest: ${latest}`);
+      lines.push(`\nUpdate ${spec.display_name} now? [y/n]`);
+      return {
+        stdout: lines.join('\n'),
+        stderr: '',
+        exitCode: 0,
+        meta: {
+          promptType: 'install-action',
+          promptLabel: `Update ${spec.display_name}? [y/n]: `,
+          options: ['Yes', 'No'],
+          pkgName: spec.name,
+        },
+      };
+    }
+    lines.push(
+      latest
+        ? ok(`${spec.display_name} is up to date (${st.version || latest}).`)
+        : infoLine('Could not check remote release version right now.'),
+    );
+    return { stdout: lines.join('\n'), stderr: '', exitCode: 0 };
+  }
+
+  if (autoYes) {
+    lines.push(infoLine(`Install steps for ${spec.display_name} (Termux):`));
+    for (const s of spec.install?.termux ?? []) lines.push(`  $ ${s}`);
+    lines.push(infoLine(`Install steps for ${spec.display_name} (Linux):`));
+    for (const s of spec.install?.linux ?? []) lines.push(`  $ ${s}`);
+    lines.push(warn(`In web preview sandbox, run 'lmn install ${spec.name}' on Termux/Linux to execute system package installation.`));
+    return { stdout: lines.join('\n'), stderr: '', exitCode: 0 };
+  }
+
+  lines.push(`${spec.display_name} was not found.`);
+  if (spec.required_for?.length) {
+    lines.push('\nRequired for:');
+    for (const r of spec.required_for) lines.push(`- ${r}`);
+  }
+  lines.push(`\nInstall ${spec.display_name} now?`);
+  lines.push('[y] Yes  [n] No  [i] Information');
+  return {
+    stdout: lines.join('\n'),
+    stderr: '',
+    exitCode: 0,
+    meta: {
+      promptType: 'install-action',
+      promptLabel: `Install ${spec.display_name}? [y/n/i]: `,
+      options: ['Yes', 'No', 'Information'],
+      pkgName: spec.name,
+    },
+  };
+}
+
+async function cmdRemove(
+  args: string[],
+): Promise<{ stdout: string; stderr: string; exitCode: number; meta?: CommandResult['meta'] }> {
+  const autoYes = args.includes('-y') || args.includes('--yes');
+  const pkgArg = args.find((a) => !a.startsWith('-'));
+  if (!pkgArg) {
+    return { stdout: '', stderr: errLine('Usage: lmn remove <package>'), exitCode: 2 };
+  }
+  const registry = loadPackageSpecs();
+  const spec = resolvePkgSpec(pkgArg, registry);
+  const display = spec ? spec.display_name : pkgArg;
+  if (!autoYes) {
+    return {
+      stdout: warn(`Warning: You are removing ${display}. Continue? [y/n]`),
+      stderr: '',
+      exitCode: 0,
+      meta: {
+        promptType: 'remove-confirm',
+        promptLabel: `Remove ${display}? [y/N]: `,
+        options: ['Yes', 'No'],
+        pkgName: spec ? spec.name : pkgArg,
+      },
+    };
+  }
+  const steps = spec ? spec.remove?.termux ?? spec.remove?.linux ?? [] : [`pkg uninstall -y ${pkgArg}`];
+  return {
+    stdout: [
+      title(`Remove ${display}`),
+      ...steps.map((s) => `  $ ${s}`),
+      warn('System package removal executes directly on Termux/Linux when confirmed.'),
+    ].join('\n'),
+    stderr: '',
+    exitCode: 0,
+  };
+}
+
+async function cmdFlutter(sub: string, args: string[]): Promise<{ stdout: string; stderr: string; exitCode: number }> {
+  const action = sub || 'doctor';
+  const flutterBin = await whichExecutable('flutter');
+  if (!flutterBin) {
+    return {
+      stdout: `${warn('Flutter SDK was not found in this container.')}\nRun ${paint('lmn install flutter', '36')} on Termux/Linux to install it.`,
+      stderr: '',
+      exitCode: 127,
+    };
+  }
+  if (action === 'doctor' || action === 'devices') {
+    const res = await execFileAsync(flutterBin, [action, ...args], { timeout: 10000 }).catch((e) => e as { stdout?: string; stderr?: string });
+    return { stdout: (res.stdout || '').trim(), stderr: (res.stderr || '').trim(), exitCode: 0 };
+  }
+  return {
+    stdout: `${title(`Flutter (${action})`)}\nReady: flutter ${[action, ...args].join(' ')}`,
+    stderr: '',
+    exitCode: 0,
+  };
+}
+
+function cmdWeb(sub: string): { stdout: string; stderr: string; exitCode: number } {
+  const action = sub || 'serve';
+  const pkgJsonPath = path.join(process.cwd(), 'package.json');
+  if (fs.existsSync(pkgJsonPath)) {
+    const pkg = JSON.parse(fs.readFileSync(pkgJsonPath, 'utf-8')) as { scripts?: Record<string, string> };
+    return {
+      stdout: `${title(`Web Development (${action})`)}\nScripts: ${Object.keys(pkg.scripts ?? {}).join(', ')}\nRun on Termux/Linux: lmn web ${action}`,
+      stderr: '',
+      exitCode: 0,
+    };
+  }
+  return { stdout: `${title('Web serve')}\nRun on Termux/Linux: lmn web serve`, stderr: '', exitCode: 0 };
 }
 
 async function cmdPackage(sub: string, args: string[]): Promise<{ stdout: string; stderr: string; exitCode: number }> {
@@ -2028,6 +2583,14 @@ export async function runLmnCommand(rawInput: string, columns = 80): Promise<Com
     res = await cmdGithub(args[0]?.toLowerCase() ?? '', args.slice(1));
   } else if (cmd === 'android') {
     res = await cmdAndroid(args[0]?.toLowerCase() ?? '', args.slice(1));
+  } else if (cmd === 'flutter') {
+    if (args.length === 0) res = showHelp('flutter', columns);
+    else res = await cmdFlutter(args[0]?.toLowerCase() ?? '', args.slice(1));
+  } else if (cmd === 'web') {
+    if (args.length === 0) res = showHelp('web', columns);
+    else res = cmdWeb(args[0]?.toLowerCase() ?? '');
+  } else if (cmd === 'development' || cmd === 'dev') {
+    res = showHelp('development', columns);
   } else if (cmd === 'ai') {
     res = await cmdAi(args[0]?.toLowerCase() ?? '', args.slice(1));
   } else if (cmd === 'pkg' || cmd === 'package') {
@@ -2105,8 +2668,14 @@ export async function runLmnCommand(rawInput: string, columns = 80): Promise<Com
         res = await cmdAi(cmd, args);
         break;
       case 'install':
+        res = await cmdInstall(args, columns);
+        break;
+      case 'installed':
+        res = await cmdInstalled(columns);
+        break;
+      case 'remove':
       case 'uninstall':
-        res = await cmdPackage(cmd, args);
+        res = await cmdRemove(args);
         break;
       case 'info':
         res = cmdInfo();
@@ -2174,7 +2743,7 @@ export function getBackupFilePath(filename: string): string | null {
 
 export interface CommandCatalogItem {
   name: string;
-  category: 'Core' | 'Project' | 'GitHub' | 'Android' | 'AI' | 'Package' | 'System' | 'Utilities';
+  category: 'Core' | 'Project' | 'Install' | 'GitHub' | 'Development' | 'AI' | 'System' | 'Utilities';
   usage: string;
   summary: string;
   defaultCommand: string;
@@ -2182,9 +2751,9 @@ export interface CommandCatalogItem {
 
 export const COMMAND_CATALOG: CommandCatalogItem[] = [
   { name: 'help', category: 'Core', usage: 'lmn help [section]', summary: 'Grouped command reference', defaultCommand: 'lmn help' },
-  { name: 'version', category: 'Core', usage: 'lmn version', summary: 'Show Lmn Tool v2.0.1', defaultCommand: 'lmn version' },
+  { name: 'version', category: 'Core', usage: 'lmn version', summary: `Show Lmn Tool v${VERSION}`, defaultCommand: 'lmn version' },
   { name: 'update', category: 'Core', usage: 'lmn update --check', summary: 'Check GitHub update manifest', defaultCommand: 'lmn update --check' },
-  { name: 'doctor', category: 'Core', usage: 'lmn doctor', summary: 'Check installed dev tools', defaultCommand: 'lmn doctor' },
+  { name: 'doctor', category: 'Core', usage: 'lmn doctor', summary: 'Check tools, storage & permissions', defaultCommand: 'lmn doctor' },
   { name: 'config', category: 'Core', usage: 'lmn config show', summary: 'View/set tool configuration', defaultCommand: 'lmn config show' },
   { name: 'self-test', category: 'Core', usage: 'lmn self-test', summary: 'Run built-in verification tests', defaultCommand: 'lmn self-test' },
 
@@ -2194,22 +2763,25 @@ export const COMMAND_CATALOG: CommandCatalogItem[] = [
   { name: 'search', category: 'Project', usage: 'lmn project search <q>', summary: 'Find projects by name', defaultCommand: 'lmn project search My' },
   { name: 'rename', category: 'Project', usage: 'lmn project rename <old> <new>', summary: 'Rename a project folder', defaultCommand: 'lmn project rename MyApp MyApp2' },
 
+  { name: 'install --help', category: 'Install', usage: 'lmn install --help', summary: 'List all 19 managed tools & SDKs', defaultCommand: 'lmn install --help' },
+  { name: 'installed', category: 'Install', usage: 'lmn installed', summary: 'Check installed dev environment', defaultCommand: 'lmn installed' },
+  { name: 'install flutter', category: 'Install', usage: 'lmn install <pkg>', summary: 'Check, install, or update a tool', defaultCommand: 'lmn install flutter' },
+  { name: 'remove', category: 'Install', usage: 'lmn remove <pkg>', summary: 'Remove a tool with confirmation', defaultCommand: 'lmn remove flutter' },
+
   { name: 'status', category: 'GitHub', usage: 'lmn github status', summary: 'Concise git status & remotes', defaultCommand: 'lmn github status' },
   { name: 'clone', category: 'GitHub', usage: 'lmn github clone <repo>', summary: 'Clone repo or owner/repo', defaultCommand: 'lmn github clone OPMOPII/Lmn-tool' },
   { name: 'sync', category: 'GitHub', usage: 'lmn github sync', summary: 'Fetch & pull --rebase', defaultCommand: 'lmn github sync' },
 
-  { name: 'apk', category: 'Android', usage: 'lmn android apk', summary: 'Scan built .apk files', defaultCommand: 'lmn android apk' },
-  { name: 'build', category: 'Android', usage: 'lmn android build', summary: 'Run Gradle assembleDebug', defaultCommand: 'lmn android build' },
-  { name: 'adb', category: 'Android', usage: 'lmn android adb', summary: 'Check connected ADB devices', defaultCommand: 'lmn android adb' },
+  { name: 'android apk', category: 'Development', usage: 'lmn android apk', summary: 'Scan built .apk files', defaultCommand: 'lmn android apk' },
+  { name: 'android build', category: 'Development', usage: 'lmn android build', summary: 'Run Gradle assembleDebug', defaultCommand: 'lmn android build' },
+  { name: 'flutter doctor', category: 'Development', usage: 'lmn flutter doctor', summary: 'Check Flutter SDK status', defaultCommand: 'lmn flutter doctor' },
+  { name: 'web serve', category: 'Development', usage: 'lmn web serve', summary: 'Preview static/dist website', defaultCommand: 'lmn web serve' },
 
   { name: 'ask', category: 'AI', usage: 'lmn ai ask <prompt>', summary: 'Ask Gemini engineering assistant', defaultCommand: 'lmn ai ask "Explain Termux PATH setup"' },
   { name: 'explain', category: 'AI', usage: 'lmn ai explain <file>', summary: 'Explain a file or snippet', defaultCommand: 'lmn ai explain version.json' },
-  { name: 'review', category: 'AI', usage: 'lmn ai review <file>', summary: 'Code review for bugs & security', defaultCommand: 'lmn ai review lmn_tool/core.py' },
+  { name: 'review', category: 'AI', usage: 'lmn ai review <file>', summary: 'Code review for bugs & security', defaultCommand: 'lmn ai review lmn_tool/installer.py' },
   { name: 'fix', category: 'AI', usage: 'lmn ai fix <error>', summary: 'Diagnose and fix an issue', defaultCommand: 'lmn ai fix "permission denied ./lmn"' },
   { name: 'commit', category: 'AI', usage: 'lmn ai commit', summary: 'Generate commit msg from diff', defaultCommand: 'lmn ai commit' },
-
-  { name: 'pkg list', category: 'Package', usage: 'lmn pkg list', summary: 'List installed packages', defaultCommand: 'lmn pkg list' },
-  { name: 'pkg search', category: 'Package', usage: 'lmn pkg search <q>', summary: 'Search packages', defaultCommand: 'lmn pkg search python' },
 
   { name: 'info', category: 'System', usage: 'lmn info', summary: 'Platform, runtime & Termux info', defaultCommand: 'lmn info' },
   { name: 'cpu', category: 'System', usage: 'lmn cpu', summary: 'CPU architecture & cores', defaultCommand: 'lmn cpu' },

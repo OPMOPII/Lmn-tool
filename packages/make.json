@@ -1,0 +1,32 @@
+{
+  "name": "make",
+  "display_name": "Make",
+  "description": "GNU Make build automation tool for Makefiles and native toolchains.",
+  "category": "tools",
+  "category_label": "Tools",
+  "order": 4,
+  "binary": "make",
+  "check": "make --version",
+  "version_regex": "GNU\\s+Make\\s+([0-9]+\\.[0-9]+(?:\\.[0-9]+)?)",
+  "required_for": [
+    "Running Makefiles and C/C++ builds",
+    "Compiling packages from source"
+  ],
+  "requirements": [],
+  "homepage": "https://www.gnu.org/software/make/",
+  "latest_strategy": {
+    "type": "none"
+  },
+  "install": {
+    "termux": ["pkg update -y", "pkg install -y make"],
+    "linux": ["sudo apt-get update", "sudo apt-get install -y make"]
+  },
+  "update": {
+    "termux": ["pkg update -y", "pkg upgrade -y make"],
+    "linux": ["sudo apt-get update", "sudo apt-get install --only-upgrade -y make"]
+  },
+  "remove": {
+    "termux": ["pkg uninstall -y make"],
+    "linux": ["sudo apt-get remove -y make"]
+  }
+}

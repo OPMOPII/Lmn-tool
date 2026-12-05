@@ -23,10 +23,10 @@ import { renderAnsiText } from './ansi';
 type CategoryName =
   | 'Core'
   | 'Project'
+  | 'Install'
   | 'GitHub'
-  | 'Android'
+  | 'Development'
   | 'AI'
-  | 'Package'
   | 'System'
   | 'Utilities';
 
@@ -58,10 +58,13 @@ interface CommandMeta {
     | 'notes-clear-confirm'
     | 'create-name'
     | 'notes-add'
+    | 'install-action'
+    | 'remove-confirm'
     | 'wizard';
   promptLabel?: string;
   options?: string[];
   defaultValue?: string;
+  pkgName?: string;
   wizard?: WizardState;
   clearScreen?: boolean;
 }
@@ -82,10 +85,10 @@ interface TerminalEntry {
 const CATEGORIES: CategoryName[] = [
   'Core',
   'Project',
+  'Install',
   'GitHub',
-  'Android',
+  'Development',
   'AI',
-  'Package',
   'System',
   'Utilities',
 ];
@@ -96,14 +99,14 @@ function categoryIcon(category: CategoryName) {
       return ShieldCheck;
     case 'Project':
       return FolderKanban;
+    case 'Install':
+      return Box;
     case 'GitHub':
       return GitBranch;
-    case 'Android':
+    case 'Development':
       return Smartphone;
     case 'AI':
       return Sparkles;
-    case 'Package':
-      return Box;
     case 'System':
       return Cpu;
     case 'Utilities':
@@ -120,7 +123,7 @@ function formatTimer(seconds: number): string {
 export function App() {
   const [entries, setEntries] = useState<TerminalEntry[]>([]);
   const [commands, setCommands] = useState<CommandCatalogItem[]>([]);
-  const [version, setVersion] = useState('2.0.1');
+  const [version, setVersion] = useState('2.1.0');
   const [input, setInput] = useState('');
   const [history, setHistory] = useState<string[]>([]);
   const [historyIndex, setHistoryIndex] = useState<number>(-1);
@@ -132,6 +135,7 @@ export function App() {
     baseCommand: string;
     options?: string[];
     defaultValue?: string;
+    pkgName?: string;
     wizard?: WizardState;
   } | null>(null);
 
@@ -250,6 +254,7 @@ export function App() {
           baseCommand: fallbackCommand,
           options: data.meta.options,
           defaultValue: data.meta.defaultValue,
+          pkgName: data.meta.pkgName,
           wizard: data.meta.wizard,
         });
       } else {
@@ -415,6 +420,48 @@ export function App() {
           ]);
         } else {
           await executeCommand(`lmn create "${answer.replaceAll('"', '\\"')}"`, true);
+        }
+        return;
+      }
+
+      if (prompt.type === 'install-action' && prompt.pkgName) {
+        const lower = answer.toLowerCase();
+        if (lower === 'i' || lower === 'info' || lower === 'information') {
+          await executeCommand(`lmn install ${prompt.pkgName} --info`, false);
+        } else if (lower === 'y' || lower === 'yes') {
+          await executeCommand(`lmn install ${prompt.pkgName} -y`, false);
+        } else {
+          setEntries((prev) => [
+            ...prev,
+            {
+              id: nextIdRef.current++,
+              command: `${prompt.label}${answer || 'n'}`,
+              stdout: 'Cancelled.',
+              stderr: '',
+              exitCode: 0,
+              durationMs: 0,
+            },
+          ]);
+        }
+        return;
+      }
+
+      if (prompt.type === 'remove-confirm' && prompt.pkgName) {
+        const lower = answer.toLowerCase();
+        if (lower === 'y' || lower === 'yes') {
+          await executeCommand(`lmn remove ${prompt.pkgName} -y`, false);
+        } else {
+          setEntries((prev) => [
+            ...prev,
+            {
+              id: nextIdRef.current++,
+              command: `${prompt.label}${answer || 'n'}`,
+              stdout: 'Removal cancelled.',
+              stderr: '',
+              exitCode: 0,
+              durationMs: 0,
+            },
+          ]);
         }
         return;
       }
@@ -744,7 +791,7 @@ export function App() {
             ))}
           </div>
 
-          {/* Clickable Interactive Wizard Option Chips */}
+          {/* Clickable Interactive Option Chips */}
           {pendingPrompt?.options && pendingPrompt.options.length > 0 && (
             <div className="mt-3 flex flex-wrap gap-2">
               {pendingPrompt.options.map((opt, idx) => (
@@ -756,6 +803,31 @@ export function App() {
                     e.stopPropagation();
                     if (pendingPrompt.type === 'wizard' && pendingPrompt.wizard) {
                       void submitWizardAnswer(pendingPrompt.wizard, opt, pendingPrompt.label);
+                    } else if (pendingPrompt.type === 'install-action' && pendingPrompt.pkgName) {
+                      const pkg = pendingPrompt.pkgName;
+                      setPendingPrompt(null);
+                      const lower = opt.toLowerCase();
+                      if (lower === 'yes') {
+                        void executeCommand(`lmn install ${pkg} -y`, false);
+                      } else if (lower === 'information') {
+                        void executeCommand(`lmn install ${pkg} --info`, false);
+                      } else {
+                        setEntries((prev) => [
+                          ...prev,
+                          { id: nextIdRef.current++, command: opt, stdout: 'Cancelled.', stderr: '', exitCode: 0, durationMs: 0 },
+                        ]);
+                      }
+                    } else if (pendingPrompt.type === 'remove-confirm' && pendingPrompt.pkgName) {
+                      const pkg = pendingPrompt.pkgName;
+                      setPendingPrompt(null);
+                      if (opt.toLowerCase() === 'yes') {
+                        void executeCommand(`lmn remove ${pkg} -y`, false);
+                      } else {
+                        setEntries((prev) => [
+                          ...prev,
+                          { id: nextIdRef.current++, command: opt, stdout: 'Removal cancelled.', stderr: '', exitCode: 0, durationMs: 0 },
+                        ]);
+                      }
                     }
                   }}
                   className="rounded-md border border-cyan-500/30 bg-cyan-500/10 px-3 py-1.5 text-xs font-medium text-cyan-200 transition hover:border-cyan-400/60 hover:bg-cyan-500/20 disabled:opacity-40"
