@@ -12,22 +12,38 @@
     "Modern React, Vue, and TypeScript web apps",
     "Fast hot-reload frontend builds"
   ],
-  "requirements": ["node", "npm"],
+  "requirements": [
+    "node",
+    "npm"
+  ],
   "homepage": "https://vite.dev/",
   "latest_strategy": {
     "type": "npm",
     "package": "vite"
   },
   "install": {
-    "termux": ["npm install -g vite"],
-    "linux": ["npm install -g vite"]
+    "termux": [
+      "npm install -g vite"
+    ],
+    "linux": [
+      "npm install -g vite"
+    ]
   },
   "update": {
-    "termux": ["npm install -g vite@latest"],
-    "linux": ["npm install -g vite@latest"]
+    "termux": [
+      "npm install -g vite@latest"
+    ],
+    "linux": [
+      "npm install -g vite@latest"
+    ]
   },
   "remove": {
-    "termux": ["npm uninstall -g vite"],
-    "linux": ["npm uninstall -g vite"]
-  }
+    "termux": [
+      "npm uninstall -g vite"
+    ],
+    "linux": [
+      "npm uninstall -g vite"
+    ]
+  },
+  "size_hint": "~15 MB"
 }

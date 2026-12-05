@@ -28,6 +28,10 @@ from lmn_tool.utils import (
 
 
 def cmd_clean(args: argparse.Namespace) -> int:
+    if getattr(args, "action", None) == "smart":
+        from lmn_tool.ops import cmd_clean_smart
+        return cmd_clean_smart(args)
+
     title("Lmn Tool cache cleanup")
     if not CACHE_DIR.exists():
         print("Nothing to clean. Lmn Tool's own cache folder does not exist.")
@@ -71,7 +75,18 @@ def cmd_git(args: argparse.Namespace) -> int:
 
 
 def cmd_backup(args: argparse.Namespace) -> int:
-    raw_source = Path(args.path).expanduser()
+    raw_arg = getattr(args, "path", None)
+    if not raw_arg:
+        error("Usage: lmn backup <path|auto|restore> [archive]")
+        return 2
+    if raw_arg == "auto":
+        from lmn_tool.ops import cmd_backup_auto
+        return cmd_backup_auto(args)
+    if raw_arg == "restore":
+        from lmn_tool.ops import cmd_backup_restore
+        return cmd_backup_restore(args)
+
+    raw_source = Path(raw_arg).expanduser()
     if raw_source.is_symlink():
         error("Backing up a symbolic link directly is not supported.")
         return 2

@@ -9,6 +9,7 @@ from lmn_tool import APP_NAME, VERSION
 from lmn_tool.ai import cmd_ask, cmd_commit, cmd_explain, cmd_fix, cmd_review
 from lmn_tool.android import cmd_adb, cmd_apk, cmd_build, cmd_gradle, cmd_sign
 from lmn_tool.core import (
+    cmd_all_update,
     cmd_config,
     cmd_doctor,
     cmd_help,
@@ -18,7 +19,8 @@ from lmn_tool.core import (
     print_help,
 )
 from lmn_tool.dev import cmd_flutter, cmd_web
-from lmn_tool.github import cmd_clone, cmd_pull, cmd_push, cmd_release, cmd_status, cmd_sync
+from lmn_tool.github import cmd_clone, cmd_pull, cmd_push, cmd_release, cmd_status as cmd_github_status, cmd_sync
+from lmn_tool.history import cmd_history
 from lmn_tool.installer import cmd_install, cmd_installed, cmd_remove
 from lmn_tool.legacy import (
     cmd_backup,
@@ -32,6 +34,7 @@ from lmn_tool.legacy import (
     cmd_timer,
     cmd_tree,
 )
+from lmn_tool.ops import cmd_find, cmd_status as cmd_env_status
 from lmn_tool.package import (
     cmd_pkg_install,
     cmd_pkg_list,
@@ -39,25 +42,30 @@ from lmn_tool.package import (
     cmd_pkg_uninstall,
     cmd_pkg_update,
 )
+from lmn_tool.plugins import cmd_plugin
 from lmn_tool.project import (
     cmd_create_legacy,
     cmd_new,
     cmd_project_delete,
+    cmd_project_doctor,
     cmd_project_list,
     cmd_project_open,
     cmd_project_rename,
     cmd_project_search,
+    cmd_template_list,
 )
+from lmn_tool.security import cmd_security
 from lmn_tool.system import cmd_battery, cmd_cpu, cmd_info, cmd_network, cmd_ram, cmd_storage
 from lmn_tool.utils import HOME, error
+from lmn_tool.workspace import cmd_workspace
 
 
-def _register_core_subcommands(sub) -> None:
+def _register_core_subcommands(sub, include_top_status: bool = False) -> None:
     p = sub.add_parser("help", help="Show commands or a specific section")
-    p.add_argument("section", nargs="?", help="Optional section: core, project, github, android, ai, package, system, utils")
+    p.add_argument("section", nargs="?", help="Optional section name")
     p.set_defaults(func=cmd_help)
 
-    p = sub.add_parser("version", help="Show Lmn Tool version")
+    p = sub.add_parser("version", help="Show Lmn Tool version and build info")
     p.set_defaults(func=cmd_version)
 
     p = sub.add_parser("update", help="Check for and install GitHub updates")
@@ -76,11 +84,17 @@ def _register_core_subcommands(sub) -> None:
     p = sub.add_parser("self-test", help="Run built-in Lmn Tool verification tests")
     p.set_defaults(func=cmd_self_test)
 
+    if include_top_status:
+        p = sub.add_parser("status", help="Show developer environment status summary")
+        p.add_argument("--check", action="store_true", help="Also check remote tool updates")
+        p.set_defaults(func=cmd_env_status)
+
 
 def _register_project_subcommands(sub, include_legacy_aliases: bool = True) -> None:
     p = sub.add_parser("new", help="Interactive smart project wizard")
     p.add_argument("name", nargs="*", help="Project name (can contain spaces)")
     p.add_argument("--path", help="Parent projects directory")
+    p.add_argument("--template", help="Project template name (see: lmn template list)")
     p.add_argument("--type", choices=("Android", "Website", "Script", "Library", "CLI Tool"), help="Project type")
     p.add_argument("--lang", help="Language or framework")
     p.add_argument("--pkg", help="Package or module name")
@@ -103,35 +117,29 @@ def _register_project_subcommands(sub, include_legacy_aliases: bool = True) -> N
     p.add_argument("path", nargs="?", help="Optional directory to list")
     p.set_defaults(func=cmd_project_list)
 
+    p = sub.add_parser("rename", help="Rename a project")
+    p.add_argument("old_name")
+    p.add_argument("new_name")
+    p.set_defaults(func=cmd_project_rename)
+
+    p = sub.add_parser("delete", help="Delete a project")
+    p.add_argument("name")
+    p.add_argument("-y", "--yes", action="store_true")
+    p.set_defaults(func=cmd_project_delete)
+
+    p = sub.add_parser("search", help="Search projects by name")
+    p.add_argument("query")
+    p.set_defaults(func=cmd_project_search)
+
     if not include_legacy_aliases:
-        p = sub.add_parser("rename", help="Rename a project")
-        p.add_argument("old_name")
-        p.add_argument("new_name")
-        p.set_defaults(func=cmd_project_rename)
+        p = sub.add_parser("doctor", help="Inspect project dependencies, Git, SDK & files")
+        p.add_argument("target", nargs="?", default=".")
+        p.set_defaults(func=cmd_project_doctor)
 
-        p = sub.add_parser("delete", help="Delete a project")
-        p.add_argument("name")
-        p.add_argument("-y", "--yes", action="store_true")
-        p.set_defaults(func=cmd_project_delete)
-
-        p = sub.add_parser("search", help="Search projects by name")
-        p.add_argument("query")
-        p.set_defaults(func=cmd_project_search)
+        p = sub.add_parser("template", help="List reusable project templates")
+        p.add_argument("action", nargs="?", choices=("list",), default="list")
+        p.set_defaults(func=cmd_template_list)
     else:
-        p = sub.add_parser("rename", help="Rename a project")
-        p.add_argument("old_name")
-        p.add_argument("new_name")
-        p.set_defaults(func=cmd_project_rename)
-
-        p = sub.add_parser("delete", help="Delete a project")
-        p.add_argument("name")
-        p.add_argument("-y", "--yes", action="store_true")
-        p.set_defaults(func=cmd_project_delete)
-
-        p = sub.add_parser("search", help="Search projects by name")
-        p.add_argument("query")
-        p.set_defaults(func=cmd_project_search)
-
         p = sub.add_parser("create", help="Legacy quick project scaffold (basic/python/web)")
         p.add_argument("name", nargs="?", help="Project folder name")
         p.add_argument("kind", nargs="?", choices=("basic", "python", "web"), default="basic")
@@ -139,14 +147,15 @@ def _register_project_subcommands(sub, include_legacy_aliases: bool = True) -> N
         p.set_defaults(func=cmd_create_legacy)
 
 
-def _register_github_subcommands(sub) -> None:
+def _register_github_subcommands(sub, include_status: bool = True) -> None:
     p = sub.add_parser("clone", help="Clone a Git repository or owner/repo")
     p.add_argument("repo")
     p.add_argument("dest", nargs="?")
     p.set_defaults(func=cmd_clone)
 
-    p = sub.add_parser("status", help="Show Git repository status")
-    p.set_defaults(func=cmd_status)
+    if include_status:
+        p = sub.add_parser("status", help="Show Git repository status")
+        p.set_defaults(func=cmd_github_status)
 
     p = sub.add_parser("pull", help="Pull updates from remote")
     p.add_argument("remote", nargs="?")
@@ -316,14 +325,14 @@ def build_parser() -> argparse.ArgumentParser:
     sub = parser.add_subparsers(dest="command")
 
     # Grouped namespaces
-    core_p = sub.add_parser("core", help="Core commands (help, version, update, doctor, config, self-test)")
-    _register_core_subcommands(core_p.add_subparsers(dest="subcommand"))
+    core_p = sub.add_parser("core", help="Core commands (help, version, status, update, doctor, config, self-test)")
+    _register_core_subcommands(core_p.add_subparsers(dest="subcommand"), include_top_status=True)
 
-    proj_p = sub.add_parser("project", help="Project commands (new, open, list, rename, delete, search)")
+    proj_p = sub.add_parser("project", help="Project commands (new, doctor, template, open, list, rename, delete, search)")
     _register_project_subcommands(proj_p.add_subparsers(dest="subcommand"), include_legacy_aliases=False)
 
     gh_p = sub.add_parser("github", help="Git/GitHub commands (clone, push, pull, release, sync, status)")
-    _register_github_subcommands(gh_p.add_subparsers(dest="subcommand"))
+    _register_github_subcommands(gh_p.add_subparsers(dest="subcommand"), include_status=True)
 
     and_p = sub.add_parser("android", help="Android commands (build, apk, sign, gradle, adb)")
     _register_android_subcommands(and_p.add_subparsers(dest="subcommand"))
@@ -347,17 +356,58 @@ def build_parser() -> argparse.ArgumentParser:
     sys_p = sub.add_parser("system", help="System commands (info, cpu, ram, storage, battery, network)")
     _register_system_subcommands(sys_p.add_subparsers(dest="subcommand"), include_memory_alias=True)
 
+    # New v2.2 top-level smart developer environment commands
+    all_p = sub.add_parser("all", help="Full environment commands (lmn all update)")
+    all_sub = all_p.add_subparsers(dest="subcommand")
+    all_upd = all_sub.add_parser("update", help="Update Lmn Tool and all installed dev tools")
+    all_upd.add_argument("-y", "--yes", action="store_true")
+    all_upd.set_defaults(func=cmd_all_update)
+
+    ws_p = sub.add_parser("workspace", help="Manage developer workspace presets")
+    ws_p.add_argument("action", nargs="?", choices=("list", "create", "check"), default="list")
+    ws_p.add_argument("name", nargs="?")
+    ws_p.add_argument("--tools", help="Comma-separated tool list")
+    ws_p.add_argument("-y", "--yes", action="store_true")
+    ws_p.set_defaults(func=cmd_workspace)
+
+    tpl_p = sub.add_parser("template", help="List reusable project templates")
+    tpl_p.add_argument("action", nargs="?", choices=("list",), default="list")
+    tpl_p.set_defaults(func=cmd_template_list)
+
+    find_p = sub.add_parser("find", help="Search projects, git repos, APKs, files & tools")
+    find_p.add_argument("query", nargs="?")
+    find_p.set_defaults(func=cmd_find)
+
+    hist_p = sub.add_parser("history", help="View action history or undo the last change")
+    hist_p.add_argument("action", nargs="?", choices=("list", "undo"), default="list")
+    hist_p.add_argument("--limit", type=int, default=25)
+    hist_p.add_argument("-y", "--yes", action="store_true")
+    hist_p.set_defaults(func=cmd_history)
+
+    plug_p = sub.add_parser("plugin", help="Manage and run Lmn Tool plugins")
+    plug_p.add_argument("action", nargs="?", choices=("list", "install", "remove", "run"), default="list")
+    plug_p.add_argument("target", nargs="?")
+    plug_p.add_argument("plugin_args", nargs="*")
+    plug_p.add_argument("-y", "--yes", action="store_true")
+    plug_p.set_defaults(func=cmd_plugin)
+
+    sec_p = sub.add_parser("security", help="Scan project directories for exposed secrets & risks")
+    sec_p.add_argument("action", nargs="?", choices=("scan",), default="scan")
+    sec_p.add_argument("path", nargs="?")
+    sec_p.set_defaults(func=cmd_security)
+
     # Flat top-level shortcuts & full v1.x compatibility
-    _register_core_subcommands(sub)
+    _register_core_subcommands(sub, include_top_status=True)
     _register_project_subcommands(sub, include_legacy_aliases=True)
-    _register_github_subcommands(sub)
+    _register_github_subcommands(sub, include_status=False)
     _register_android_subcommands(sub)
     _register_ai_subcommands(sub)
     _register_package_subcommands(sub, top_level=True)
     _register_system_subcommands(sub, include_memory_alias=True)
 
-    # Legacy utility commands
-    p = sub.add_parser("clean", help="Remove only Lmn Tool's own cache")
+    # Legacy & smart cleanup/backup utility commands
+    p = sub.add_parser("clean", help="Remove Lmn cache or run smart cleanup")
+    p.add_argument("action", nargs="?", choices=("smart",))
     p.add_argument("-y", "--yes", action="store_true")
     p.set_defaults(func=cmd_clean)
 
@@ -365,8 +415,10 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("git_args", nargs=argparse.REMAINDER)
     p.set_defaults(func=cmd_git)
 
-    p = sub.add_parser("backup", help="Create a timestamped ZIP backup")
-    p.add_argument("path")
+    p = sub.add_parser("backup", help="Create backup ZIP, auto backup, or restore archive")
+    p.add_argument("path", nargs="?")
+    p.add_argument("archive", nargs="?")
+    p.add_argument("-y", "--yes", action="store_true")
     p.set_defaults(func=cmd_backup)
 
     p = sub.add_parser("notes", help="Save, list, search, or clear notes")
@@ -430,6 +482,8 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
     }
     if args.command in group_map and not getattr(args, "subcommand", None):
         return print_help(group_map[args.command])
+    if args.command == "all" and not getattr(args, "subcommand", None):
+        return cmd_all_update(args)
 
     func = getattr(args, "func", None)
     if not func:

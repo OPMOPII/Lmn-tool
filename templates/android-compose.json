@@ -1,0 +1,9 @@
+{
+  "name": "android-compose",
+  "display_name": "Android Compose",
+  "description": "Modern Kotlin + Jetpack Compose Android application.",
+  "project_type": "Android",
+  "language": "Compose",
+  "required_tools": ["java", "gradle"],
+  "aliases": ["compose", "android"]
+}

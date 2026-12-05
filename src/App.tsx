@@ -55,11 +55,15 @@ interface CommandMeta {
   backupFile?: string;
   promptType?:
     | 'clean-confirm'
+    | 'clean-smart-confirm'
     | 'notes-clear-confirm'
     | 'create-name'
     | 'notes-add'
     | 'install-action'
     | 'remove-confirm'
+    | 'all-update-confirm'
+    | 'history-undo-confirm'
+    | 'backup-restore-confirm'
     | 'wizard';
   promptLabel?: string;
   options?: string[];
@@ -123,7 +127,7 @@ function formatTimer(seconds: number): string {
 export function App() {
   const [entries, setEntries] = useState<TerminalEntry[]>([]);
   const [commands, setCommands] = useState<CommandCatalogItem[]>([]);
-  const [version, setVersion] = useState('2.1.0');
+  const [version, setVersion] = useState('2.2.0');
   const [input, setInput] = useState('');
   const [history, setHistory] = useState<string[]>([]);
   const [historyIndex, setHistoryIndex] = useState<number>(-1);
@@ -374,9 +378,12 @@ export function App() {
 
       setPendingPrompt(null);
 
-      if (prompt.type === 'clean-confirm') {
+      if (prompt.type === 'clean-confirm' || prompt.type === 'clean-smart-confirm') {
         if (answer.toLowerCase() === 'y' || answer.toLowerCase() === 'yes') {
-          await executeCommand('lmn clean -y', false);
+          await executeCommand(
+            prompt.type === 'clean-smart-confirm' ? 'lmn clean smart -y' : 'lmn clean -y',
+            false,
+          );
         } else {
           setEntries((prev) => [
             ...prev,
@@ -384,6 +391,35 @@ export function App() {
               id: nextIdRef.current++,
               command: `${prompt.label}${answer || 'n'}`,
               stdout: 'Cancelled; nothing was deleted.',
+              stderr: '',
+              exitCode: 0,
+              durationMs: 0,
+            },
+          ]);
+        }
+        return;
+      }
+
+      if (
+        prompt.type === 'all-update-confirm' ||
+        prompt.type === 'history-undo-confirm' ||
+        prompt.type === 'backup-restore-confirm'
+      ) {
+        if (answer.toLowerCase() === 'y' || answer.toLowerCase() === 'yes') {
+          const targetCmd =
+            prompt.type === 'all-update-confirm'
+              ? 'lmn all update -y'
+              : prompt.type === 'history-undo-confirm'
+                ? 'lmn history undo -y'
+                : `${prompt.baseCommand} -y`;
+          await executeCommand(targetCmd, false);
+        } else {
+          setEntries((prev) => [
+            ...prev,
+            {
+              id: nextIdRef.current++,
+              command: `${prompt.label}${answer || 'n'}`,
+              stdout: 'Cancelled.',
               stderr: '',
               exitCode: 0,
               durationMs: 0,
@@ -826,6 +862,31 @@ export function App() {
                         setEntries((prev) => [
                           ...prev,
                           { id: nextIdRef.current++, command: opt, stdout: 'Removal cancelled.', stderr: '', exitCode: 0, durationMs: 0 },
+                        ]);
+                      }
+                    } else if (
+                      pendingPrompt.type === 'all-update-confirm' ||
+                      pendingPrompt.type === 'clean-smart-confirm' ||
+                      pendingPrompt.type === 'history-undo-confirm' ||
+                      pendingPrompt.type === 'backup-restore-confirm'
+                    ) {
+                      const base = pendingPrompt.baseCommand;
+                      const ptype = pendingPrompt.type;
+                      setPendingPrompt(null);
+                      if (opt.toLowerCase() === 'yes') {
+                        const cmdToRun =
+                          ptype === 'all-update-confirm'
+                            ? 'lmn all update -y'
+                            : ptype === 'clean-smart-confirm'
+                              ? 'lmn clean smart -y'
+                              : ptype === 'history-undo-confirm'
+                                ? 'lmn history undo -y'
+                                : `${base} -y`;
+                        void executeCommand(cmdToRun, false);
+                      } else {
+                        setEntries((prev) => [
+                          ...prev,
+                          { id: nextIdRef.current++, command: opt, stdout: 'Cancelled.', stderr: '', exitCode: 0, durationMs: 0 },
                         ]);
                       }
                     }

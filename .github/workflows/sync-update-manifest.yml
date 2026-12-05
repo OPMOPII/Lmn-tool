@@ -8,6 +8,8 @@ on:
       - lmn
       - lmn_tool/**
       - packages/**
+      - templates/**
+      - plugins/**
       - install.sh
       - tests/**
   pull_request:
@@ -74,6 +76,10 @@ jobs:
               files[py_file.as_posix()] = hashlib.sha256(py_file.read_bytes()).hexdigest()
           for pkg_file in sorted(Path("packages").glob("*.json")):
               files[pkg_file.as_posix()] = hashlib.sha256(pkg_file.read_bytes()).hexdigest()
+          for tpl_file in sorted(Path("templates").glob("*.json")):
+              files[tpl_file.as_posix()] = hashlib.sha256(tpl_file.read_bytes()).hexdigest()
+          for plg_file in sorted(Path("plugins").glob("*.py")):
+              files[plg_file.as_posix()] = hashlib.sha256(plg_file.read_bytes()).hexdigest()
 
           manifest = {
               "version": version,

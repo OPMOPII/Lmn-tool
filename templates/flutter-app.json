@@ -1,0 +1,9 @@
+{
+  "name": "flutter-app",
+  "display_name": "Flutter App",
+  "description": "Cross-platform mobile & web UI application powered by Flutter.",
+  "project_type": "Android",
+  "language": "Flutter",
+  "required_tools": ["flutter"],
+  "aliases": ["flutter"]
+}

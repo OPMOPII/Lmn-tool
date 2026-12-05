@@ -18,15 +18,32 @@
     "type": "none"
   },
   "install": {
-    "termux": ["pkg update -y", "pkg install -y unzip"],
-    "linux": ["sudo apt-get update", "sudo apt-get install -y unzip"]
+    "termux": [
+      "pkg update -y",
+      "pkg install -y unzip"
+    ],
+    "linux": [
+      "sudo apt-get update",
+      "sudo apt-get install -y unzip"
+    ]
   },
   "update": {
-    "termux": ["pkg update -y", "pkg upgrade -y unzip"],
-    "linux": ["sudo apt-get update", "sudo apt-get install --only-upgrade -y unzip"]
+    "termux": [
+      "pkg update -y",
+      "pkg upgrade -y unzip"
+    ],
+    "linux": [
+      "sudo apt-get update",
+      "sudo apt-get install --only-upgrade -y unzip"
+    ]
   },
   "remove": {
-    "termux": ["pkg uninstall -y unzip"],
-    "linux": ["sudo apt-get remove -y unzip"]
-  }
+    "termux": [
+      "pkg uninstall -y unzip"
+    ],
+    "linux": [
+      "sudo apt-get remove -y unzip"
+    ]
+  },
+  "size_hint": "~1 MB"
 }

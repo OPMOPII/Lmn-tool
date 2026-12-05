@@ -1,0 +1,9 @@
+{
+  "name": "python-cli",
+  "display_name": "Python CLI",
+  "description": "Structured Python command-line tool with src/ entrypoint and README.",
+  "project_type": "CLI Tool",
+  "language": "Python",
+  "required_tools": ["python"],
+  "aliases": ["python", "cli"]
+}

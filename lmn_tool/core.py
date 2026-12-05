@@ -22,6 +22,7 @@ import zipfile
 from pathlib import Path
 from typing import Optional
 
+import platform
 from lmn_tool import (
     APP_NAME,
     MAX_UPDATE_FILE_SIZE,
@@ -30,7 +31,15 @@ from lmn_tool import (
     UPDATE_TIMEOUT,
     VERSION,
 )
-from lmn_tool.installer import inspect_package_status, load_packages
+from lmn_tool.history import record_event
+from lmn_tool.installer import (
+    _execute_steps,
+    _steps_for_action,
+    compare_versions,
+    fetch_latest_version,
+    inspect_package_status,
+    load_packages,
+)
 from lmn_tool.utils import (
     BACKUPS_DIR,
     CACHE_DIR,
@@ -42,9 +51,11 @@ from lmn_tool.utils import (
     get_projects_root,
     get_terminal_width,
     human_bytes,
+    is_termux,
     load_config,
     ok,
     paint,
+    prompt_yes_no,
     save_config,
     show_banner,
     title,
@@ -56,17 +67,22 @@ HELP_SECTIONS: dict[str, dict[str, object]] = {
         "label": "Core",
         "commands": [
             ("help [section]", "Show grouped commands or a specific section"),
-            ("version", "Show Lmn Tool version"),
+            ("version", "Show Lmn Tool version and build info"),
+            ("status [--check]", "Show environment status summary"),
             ("update [--check]", "Check and install full updates from GitHub"),
+            ("all update [-y]", "Update Lmn Tool and all installed dev tools"),
             ("doctor", "Full check: tools, storage & permissions"),
             ("config [show|get|set|reset]", "Inspect or update Lmn Tool configuration"),
+            ("history [undo]", "Show action history or undo the last change"),
             ("self-test", "Run built-in verification & smoke tests"),
         ],
     },
     "project": {
         "label": "Project",
         "commands": [
-            ("new [name...]", "Interactive smart project scaffolding wizard"),
+            ("new [name] [--template T]", "Smart interactive project & template wizard"),
+            ("template list", "List reusable project templates"),
+            ("project doctor [target]", "Inspect project dependencies, Git & files"),
             ("open <name>", "Show project path or open in $EDITOR"),
             ("list [path]", "List projects in ~/Projects (alias: projects)"),
             ("rename <old> <new>", "Rename a project folder"),
@@ -74,10 +90,19 @@ HELP_SECTIONS: dict[str, dict[str, object]] = {
             ("search <query>", "Search projects by name"),
         ],
     },
+    "workspace": {
+        "label": "Workspace",
+        "commands": [
+            ("workspace list", "List workspace presets & saved stacks"),
+            ("workspace create <name>", "Create a developer stack preset"),
+            ("workspace check [name]", "Check readiness of workspace tools"),
+        ],
+    },
     "install": {
         "label": "Install Manager",
         "commands": [
             ("install <package>", "Check, install, or update a dev tool"),
+            ("install info <package>", "Show size, requirements & version info"),
             ("install --help", "List all available languages, SDKs & tools"),
             ("installed", "Show installed vs missing dev tools"),
             ("remove <package>", "Remove a tool with confirmation prompt"),
@@ -87,7 +112,7 @@ HELP_SECTIONS: dict[str, dict[str, object]] = {
         "label": "GitHub",
         "commands": [
             ("clone <repo> [dest]", "Clone URL or owner/repo shorthand"),
-            ("status", "Show concise Git status & branch summary"),
+            ("github status", "Show concise Git status & branch summary"),
             ("pull [remote] [branch]", "Pull latest commits"),
             ("push [remote] [branch]", "Push commits to remote"),
             ("sync", "Fetch --all --prune and pull --rebase"),
@@ -132,6 +157,21 @@ HELP_SECTIONS: dict[str, dict[str, object]] = {
             ("commit [--apply]", "Generate commit message from staged git diff"),
         ],
     },
+    "plugin": {
+        "label": "Plugins",
+        "commands": [
+            ("plugin list", "List built-in and user plugins"),
+            ("plugin install <src>", "Install plugin from name, .py, or HTTPS"),
+            ("plugin run <name> [args]", "Execute an installed plugin"),
+            ("plugin remove <name>", "Remove a user plugin with confirmation"),
+        ],
+    },
+    "security": {
+        "label": "Security",
+        "commands": [
+            ("security scan [path]", "Scan project for exposed secrets & risks"),
+        ],
+    },
     "package": {
         "label": "Package Manager",
         "commands": [
@@ -156,15 +196,18 @@ HELP_SECTIONS: dict[str, dict[str, object]] = {
     "utils": {
         "label": "Utilities (v1.x compatible)",
         "commands": [
+            ("find <name>", "Search projects, repos, APKs, files & tools"),
             ("notes [add|list|search|clear]", "Manage local quick notes"),
             ("backup <path>", "Create timestamped ZIP backup in ~/LmnBackups"),
+            ("backup auto | restore [zip]", "Auto backup environment or restore archive"),
+            ("clean [-y]", "Clean Lmn Tool cache"),
+            ("clean smart [-y]", "Scan & clean cache, build dirs & old zips"),
             ("tree [path] [--depth N]", "Display directory tree"),
             ("size <path>", "Measure file or folder size"),
             ("hash <path>", "Compute SHA-256 checksum"),
             ("timer <seconds>", "Terminal countdown timer"),
             ("random [min] [max]", "Generate random integer"),
             ("date [--utc]", "Show local or UTC date/time"),
-            ("clean [-y]", "Clean Lmn Tool cache"),
         ],
     },
 }
@@ -174,6 +217,10 @@ SECTION_ALIASES = {
     "basics": "core",
     "project": "project",
     "projects": "project",
+    "template": "project",
+    "templates": "project",
+    "workspace": "workspace",
+    "workspaces": "workspace",
     "install": "install",
     "installer": "install",
     "github": "github",
@@ -184,6 +231,10 @@ SECTION_ALIASES = {
     "ai": "ai",
     "development": "development",
     "dev": "development",
+    "plugin": "plugin",
+    "plugins": "plugin",
+    "security": "security",
+    "sec": "security",
     "package": "package",
     "packages": "package",
     "pkg": "package",
@@ -288,7 +339,17 @@ def cmd_help(args: argparse.Namespace) -> int:
 
 
 def cmd_version(_args: argparse.Namespace) -> int:
+    root = Path(__file__).resolve().parent.parent
+    mode = "Termux" if is_termux() else "Linux"
+    pkg_count = len(load_packages())
+    tpl_dir = root / "templates"
+    tpl_count = len(list(tpl_dir.glob("*.json"))) if tpl_dir.is_dir() else 0
     print(f"{APP_NAME} {VERSION}")
+    print(f"Build   : v{VERSION} ({UPDATE_REPO}@{UPDATE_BRANCH})")
+    print(f"System  : {platform.system()} {platform.machine()} ({mode})")
+    print(f"Python  : {platform.python_version()}")
+    print(f"Updater : GitHub raw + SHA-256 verification")
+    print(f"Root    : {root} ({pkg_count} packages, {tpl_count} templates)")
     return 0
 
 
@@ -461,14 +522,16 @@ def _create_update_backup(install_dir: Path, entry_path: Path) -> Path:
     with zipfile.ZipFile(backup_zip, "w", compression=zipfile.ZIP_DEFLATED, compresslevel=6) as zf:
         if entry_path.is_file():
             zf.write(entry_path, arcname=entry_path.name)
-        pkg_dir = install_dir / "lmn_tool"
-        if pkg_dir.is_dir():
-            for file in pkg_dir.rglob("*.py"):
-                zf.write(file, arcname=str(file.relative_to(install_dir)))
-        pkgs_json_dir = install_dir / "packages"
-        if pkgs_json_dir.is_dir():
-            for file in pkgs_json_dir.rglob("*.json"):
-                zf.write(file, arcname=str(file.relative_to(install_dir)))
+        for folder_name, pattern in (
+            ("lmn_tool", "*.py"),
+            ("packages", "*.json"),
+            ("templates", "*.json"),
+            ("plugins", "*.py"),
+        ):
+            sub_dir = install_dir / folder_name
+            if sub_dir.is_dir():
+                for file in sub_dir.rglob(pattern):
+                    zf.write(file, arcname=str(file.relative_to(install_dir)))
     return backup_zip
 
 
@@ -583,6 +646,15 @@ def cmd_update(args: argparse.Namespace) -> int:
                     raise
             _ = stage_root
 
+        record_event(
+            "lmn_update",
+            f"{VERSION} -> {latest_version}",
+            undo_data={
+                "type": "restore_update_backup",
+                "backup_zip": str(backup_zip),
+                "install_dir": str(pkg_root),
+            },
+        )
         ok(f"Updated successfully: {VERSION} -> {latest_version}")
         print(f"Backup saved to: {backup_zip}")
         print("Run 'lmn version' to verify the new version.")
@@ -590,6 +662,76 @@ def cmd_update(args: argparse.Namespace) -> int:
     except OSError as exc:
         error(f"Could not install update: {exc}")
         return 1
+
+
+def cmd_all_update(args: argparse.Namespace) -> int:
+    """Check Lmn Tool and all installed managed tools, then update after user confirmation."""
+    title("Lmn Full Update")
+    auto_yes = bool(getattr(args, "yes", False))
+
+    lmn_has_update = False
+    lmn_latest = VERSION
+    print("Checking Lmn Tool release...")
+    try:
+        manifest_bytes = fetch_update_bytes("version.json", max_bytes=64_000)
+        manifest = json.loads(manifest_bytes.decode("utf-8"))
+        remote_ver = str(manifest.get("version", "")).strip()
+        if remote_ver:
+            lmn_latest = remote_ver
+            if version_tuple(remote_ver) > version_tuple(VERSION):
+                lmn_has_update = True
+                print(f"  ↑ Lmn Tool     : {VERSION} -> {remote_ver} (update available)")
+            else:
+                print(f"  ✓ Lmn Tool     : {VERSION} (up to date)")
+    except (urllib.error.URLError, TimeoutError, OSError, json.JSONDecodeError, ValueError) as exc:
+        warn(f"  Could not reach GitHub for Lmn Tool update ({exc}).")
+
+    print("\nChecking installed developer tools...")
+    registry = load_packages()
+    outdated: list[tuple[dict[str, object], str, str]] = []
+    checked_count = 0
+
+    for spec in registry.values():
+        installed, current_ver, _ = inspect_package_status(spec)
+        if not installed:
+            continue
+        checked_count += 1
+        latest = fetch_latest_version(spec, timeout=2)
+        if latest and current_ver and compare_versions(current_ver, latest) == -1:
+            outdated.append((spec, current_ver, latest))
+            print(f"  ↑ {spec['display_name']:<14}: {current_ver} -> {latest} (update available)")
+        else:
+            ver_disp = current_ver or "installed"
+            print(f"  ✓ {spec['display_name']:<14}: {ver_disp} (up to date)")
+
+    print(f"\nChecked Lmn Tool and {checked_count} installed tool(s).")
+    if not lmn_has_update and not outdated:
+        ok("Everything is up to date.")
+        return 0
+
+    pending_items = (1 if lmn_has_update else 0) + len(outdated)
+    print(f"Updates pending: {pending_items}")
+    if not auto_yes and not prompt_yes_no("Continue?", default=False):
+        print("Update cancelled; nothing was changed.")
+        return 0
+
+    exit_code = 0
+    if lmn_has_update:
+        rc = cmd_update(argparse.Namespace(check=False))
+        if rc != 0:
+            exit_code = rc
+
+    for spec, old_ver, new_ver in outdated:
+        display = str(spec["display_name"])
+        print(f"\nUpdating {display} ({old_ver} -> {new_ver})...")
+        if _execute_steps(_steps_for_action(spec, "update"), display):  # type: ignore[arg-type]
+            ok(f"Updated {display}.")
+            record_event("tool_update", f"{display} {old_ver} -> {new_ver}")
+        else:
+            warn(f"Could not finish updating {display}.")
+            exit_code = 1
+
+    return exit_code
 
 
 def cmd_self_test(_args: argparse.Namespace) -> int:
@@ -663,14 +805,19 @@ def cmd_self_test(_args: argparse.Namespace) -> int:
                     "lmn missing v1.x updater compatibility markers"
                 )
             files_map = data.get("files") or {}
-            pkg_dir = repo_root / "packages"
-            if pkg_dir.is_dir():
-                for pkg_file in pkg_dir.glob("*.json"):
-                    rel = f"packages/{pkg_file.name}"
-                    assert rel in files_map, f"Missing {rel} in version.json"
-                    assert files_map[rel] == hashlib.sha256(pkg_file.read_bytes()).hexdigest(), (
-                        f"SHA-256 mismatch for {rel} in version.json"
-                    )
+            for sub_name, glob_pat in (
+                ("packages", "*.json"),
+                ("templates", "*.json"),
+                ("plugins", "*.py"),
+            ):
+                sub_dir = repo_root / sub_name
+                if sub_dir.is_dir():
+                    for f in sub_dir.glob(glob_pat):
+                        rel = f"{sub_name}/{f.name}"
+                        assert rel in files_map, f"Missing {rel} in version.json"
+                        assert files_map[rel] == hashlib.sha256(f.read_bytes()).hexdigest(), (
+                            f"SHA-256 mismatch for {rel} in version.json"
+                        )
 
     check("Local version.json & v1.x updater compatibility", _test_manifest_sync)
 

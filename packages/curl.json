@@ -19,15 +19,32 @@
     "repo": "curl/curl"
   },
   "install": {
-    "termux": ["pkg update -y", "pkg install -y curl"],
-    "linux": ["sudo apt-get update", "sudo apt-get install -y curl"]
+    "termux": [
+      "pkg update -y",
+      "pkg install -y curl"
+    ],
+    "linux": [
+      "sudo apt-get update",
+      "sudo apt-get install -y curl"
+    ]
   },
   "update": {
-    "termux": ["pkg update -y", "pkg upgrade -y curl"],
-    "linux": ["sudo apt-get update", "sudo apt-get install --only-upgrade -y curl"]
+    "termux": [
+      "pkg update -y",
+      "pkg upgrade -y curl"
+    ],
+    "linux": [
+      "sudo apt-get update",
+      "sudo apt-get install --only-upgrade -y curl"
+    ]
   },
   "remove": {
-    "termux": ["pkg uninstall -y curl"],
-    "linux": ["sudo apt-get remove -y curl"]
-  }
+    "termux": [
+      "pkg uninstall -y curl"
+    ],
+    "linux": [
+      "sudo apt-get remove -y curl"
+    ]
+  },
+  "size_hint": "~4 MB"
 }

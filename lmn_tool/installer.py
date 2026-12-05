@@ -17,6 +17,7 @@ from pathlib import Path
 from typing import Any, Optional
 
 from lmn_tool import VERSION
+from lmn_tool.history import record_event
 from lmn_tool.utils import (
     DATA_DIR,
     error,
@@ -360,6 +361,7 @@ def _show_package_info(spec: dict[str, Any]) -> None:
     print(textwrap.fill(str(spec["description"]), width=max(26, cols - 2)))
     if spec.get("homepage"):
         print(f"Homepage    : {spec['homepage']}")
+    print(f"Size        : {spec.get('size_hint') or 'Varies by platform'}")
     reqs = spec.get("requirements") or []
     print(f"Requires    : {', '.join(reqs) if reqs else 'None'}")
     req_for = spec.get("required_for") or []
@@ -375,6 +377,47 @@ def _show_package_info(spec: dict[str, Any]) -> None:
     notes = (spec.get("install") or {}).get("notes")
     if notes:
         print(textwrap.fill(f"Note: {notes}", width=max(26, cols - 2)))
+
+
+def render_package_info(pkg_name: str) -> int:
+    """Display comprehensive information for `lmn install info <tool>`."""
+    registry = load_packages()
+    spec = resolve_package(pkg_name, registry)
+    if not spec:
+        error(f"Unknown package: '{pkg_name}'. Run 'lmn install --help' to list packages.")
+        return 2
+
+    installed, current_ver, _raw = inspect_package_status(spec)
+    latest = fetch_latest_version(spec, timeout=3)
+    cols = get_terminal_width()
+
+    title(f"{spec['display_name']} ({spec['name']})")
+    print(textwrap.fill(str(spec["description"]), width=max(26, cols - 2)))
+    print()
+    print(f"Category    : {spec['category_label']}")
+    print(f"Size        : {spec.get('size_hint') or 'Varies by platform'}")
+    reqs = spec.get("requirements") or []
+    print(f"Requirements: {', '.join(reqs) if reqs else 'None'}")
+    if spec.get("homepage"):
+        print(f"Homepage    : {spec['homepage']}")
+    status_text = (
+        paint(f"Installed ({current_ver or 'detected'}) ✓", "32;1")
+        if installed
+        else paint("Not installed ✗", "31")
+    )
+    print(f"Status      : {status_text}")
+    print(f"Latest      : {latest or 'Unavailable offline'}")
+    req_for = spec.get("required_for") or []
+    if req_for:
+        print("Used for    :")
+        for item in req_for:
+            print(f"  - {item}")
+    steps = _steps_for_action(spec, "install")
+    if steps:
+        print(f"Install ({_platform_key()}):")
+        for step in steps:
+            print(f"  $ {_prepare_shell_step(step)}")
+    return 0
 
 
 def _prompt_install_action(display_name: str) -> str:
@@ -424,6 +467,11 @@ def _perform_install(spec: dict[str, Any], registry: dict[str, dict[str, Any]], 
         return 1
 
     installed, ver, _raw = inspect_package_status(spec)
+    record_event(
+        "tool_install",
+        f"{spec['display_name']}{f' ({ver})' if ver else ''}",
+        undo_data={"type": "remove_tool", "package": spec["name"]},
+    )
     if installed:
         ver_label = f" ({ver})" if ver else ""
         print(paint("✓", "32;1") + f" {spec['display_name']}{ver_label} installed successfully")
@@ -457,6 +505,7 @@ def render_install_help() -> int:
     print("\nCommands:")
     cmds = [
         ("lmn install <package>", "Check, install, or update a tool"),
+        ("lmn install info <pkg>", "Show size, requirements & version info"),
         ("lmn installed", "Show installed vs missing dev tools"),
         ("lmn remove <package>", "Remove a tool with confirmation"),
     ]
@@ -600,6 +649,12 @@ def cmd_install(args: argparse.Namespace) -> int:
     if not packages:
         return render_install_help()
 
+    if packages[0].lower() == "info":
+        if len(packages) < 2:
+            error("Usage: lmn install info <package>")
+            return 2
+        return render_package_info(packages[1])
+
     auto_yes = bool(getattr(args, "yes", False))
     registry = load_packages()
     if len(packages) == 1:
@@ -658,6 +713,11 @@ def cmd_remove(args: argparse.Namespace) -> int:
                     return 0
             print(f"Removing {display}...")
             if _execute_steps(_steps_for_action(spec, "remove"), display):
+                record_event(
+                    "tool_remove",
+                    display,
+                    undo_data={"type": "reinstall_tool", "package": spec["name"]},
+                )
                 ok(f"Removed {display}.")
                 return 0
             return 1

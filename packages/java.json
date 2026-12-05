@@ -20,15 +20,32 @@
     "url": "https://api.adoptium.net/v3/info/available_releases"
   },
   "install": {
-    "termux": ["pkg update -y", "pkg install -y openjdk-17"],
-    "linux": ["sudo apt-get update", "sudo apt-get install -y openjdk-17-jdk"]
+    "termux": [
+      "pkg update -y",
+      "pkg install -y openjdk-17"
+    ],
+    "linux": [
+      "sudo apt-get update",
+      "sudo apt-get install -y openjdk-17-jdk"
+    ]
   },
   "update": {
-    "termux": ["pkg update -y", "pkg upgrade -y openjdk-17"],
-    "linux": ["sudo apt-get update", "sudo apt-get install --only-upgrade -y openjdk-17-jdk"]
+    "termux": [
+      "pkg update -y",
+      "pkg upgrade -y openjdk-17"
+    ],
+    "linux": [
+      "sudo apt-get update",
+      "sudo apt-get install --only-upgrade -y openjdk-17-jdk"
+    ]
   },
   "remove": {
-    "termux": ["pkg uninstall -y openjdk-17"],
-    "linux": ["sudo apt-get remove -y openjdk-17-jdk"]
-  }
+    "termux": [
+      "pkg uninstall -y openjdk-17"
+    ],
+    "linux": [
+      "sudo apt-get remove -y openjdk-17-jdk"
+    ]
+  },
+  "size_hint": "~280 MB"
 }

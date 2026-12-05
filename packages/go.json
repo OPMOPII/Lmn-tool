@@ -19,15 +19,32 @@
     "url": "https://go.dev/dl/?mode=json"
   },
   "install": {
-    "termux": ["pkg update -y", "pkg install -y golang"],
-    "linux": ["sudo apt-get update", "sudo apt-get install -y golang-go"]
+    "termux": [
+      "pkg update -y",
+      "pkg install -y golang"
+    ],
+    "linux": [
+      "sudo apt-get update",
+      "sudo apt-get install -y golang-go"
+    ]
   },
   "update": {
-    "termux": ["pkg update -y", "pkg upgrade -y golang"],
-    "linux": ["sudo apt-get update", "sudo apt-get install --only-upgrade -y golang-go"]
+    "termux": [
+      "pkg update -y",
+      "pkg upgrade -y golang"
+    ],
+    "linux": [
+      "sudo apt-get update",
+      "sudo apt-get install --only-upgrade -y golang-go"
+    ]
   },
   "remove": {
-    "termux": ["pkg uninstall -y golang"],
-    "linux": ["sudo apt-get remove -y golang-go"]
-  }
+    "termux": [
+      "pkg uninstall -y golang"
+    ],
+    "linux": [
+      "sudo apt-get remove -y golang-go"
+    ]
+  },
+  "size_hint": "~120 MB"
 }

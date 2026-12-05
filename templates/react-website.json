@@ -1,0 +1,9 @@
+{
+  "name": "react-website",
+  "display_name": "React Website",
+  "description": "Modern React + Vite frontend web application.",
+  "project_type": "Website",
+  "language": "React",
+  "required_tools": ["node", "npm"],
+  "aliases": ["react", "web", "website"]
+}

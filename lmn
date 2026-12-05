@@ -15,7 +15,7 @@ import urllib.request
 from pathlib import Path
 from typing import Optional, Sequence
 
-VERSION = "2.1.0"
+VERSION = "2.2.0"
 APP_NAME = "Lmn Tool"
 UPDATE_REPO = "OPMOPII/Lmn-tool"
 UPDATE_BRANCH = "main"
@@ -70,8 +70,10 @@ def _bootstrap_package() -> Path:
     for rel_path, expected_sha in files.items():
         rel_str = str(rel_path)
         is_mod = rel_str.startswith("lmn_tool/") and rel_str.endswith(".py")
+        is_plugin = rel_str.startswith("plugins/") and rel_str.endswith(".py")
         is_pkg = rel_str.startswith("packages/") and rel_str.endswith(".json")
-        if not (is_mod or is_pkg):
+        is_tpl = rel_str.startswith("templates/") and rel_str.endswith(".json")
+        if not (is_mod or is_plugin or is_pkg or is_tpl):
             continue
         sha_str = str(expected_sha).lower()
         if not _is_safe_relpath(rel_str) or not re.fullmatch(r"[0-9a-f]{64}", sha_str):
@@ -79,7 +81,7 @@ def _bootstrap_package() -> Path:
         payload = _fetch_raw(rel_str)
         if hashlib.sha256(payload).hexdigest() != sha_str:
             raise ValueError(f"SHA-256 verification failed for {rel_str}")
-        if is_mod:
+        if is_mod or is_plugin:
             compile(payload.decode("utf-8"), rel_str, "exec")
         else:
             json.loads(payload.decode("utf-8"))
@@ -114,7 +116,8 @@ def _ensure_package_ready() -> Path:
     if root is not None:
         init_text = (root / "lmn_tool" / "__init__.py").read_text(encoding="utf-8", errors="replace")
         has_pkgs = (root / "packages").is_dir() and any((root / "packages").glob("*.json"))
-        if f'VERSION = "{VERSION}"' in init_text and has_pkgs:
+        has_tpls = (root / "templates").is_dir() and any((root / "templates").glob("*.json"))
+        if f'VERSION = "{VERSION}"' in init_text and has_pkgs and has_tpls:
             return root
         # If running from ~/.local/share/lmn-tool or ~/bin after upgrade, sync modules & packages
         if root == INSTALL_SHARE_DIR or not (Path(__file__).resolve().parent / "lmn_tool").is_dir():

@@ -13,7 +13,11 @@
     "Android development",
     "Cross platform apps"
   ],
-  "requirements": ["git", "curl", "unzip"],
+  "requirements": [
+    "git",
+    "curl",
+    "unzip"
+  ],
   "homepage": "https://flutter.dev/",
   "latest_strategy": {
     "type": "flutter_releases",
@@ -33,11 +37,20 @@
     "notes": "On Termux, Flutter desktop/ARM64 builds may require proot-distro Ubuntu for full Android SDK toolchain support."
   },
   "update": {
-    "termux": ["flutter upgrade"],
-    "linux": ["flutter upgrade"]
+    "termux": [
+      "flutter upgrade"
+    ],
+    "linux": [
+      "flutter upgrade"
+    ]
   },
   "remove": {
-    "termux": ["rm -rf \"$HOME/.local/share/flutter\" \"$HOME/.local/bin/flutter\""],
-    "linux": ["rm -rf \"$HOME/.local/share/flutter\" \"$HOME/.local/bin/flutter\""]
-  }
+    "termux": [
+      "rm -rf \"$HOME/.local/share/flutter\" \"$HOME/.local/bin/flutter\""
+    ],
+    "linux": [
+      "rm -rf \"$HOME/.local/share/flutter\" \"$HOME/.local/bin/flutter\""
+    ]
+  },
+  "size_hint": "~1.2 GB"
 }

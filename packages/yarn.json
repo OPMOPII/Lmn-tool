@@ -12,22 +12,38 @@
     "Yarn-based React and Next.js workspaces",
     "Frontend dependency management"
   ],
-  "requirements": ["node", "npm"],
+  "requirements": [
+    "node",
+    "npm"
+  ],
   "homepage": "https://yarnpkg.com/",
   "latest_strategy": {
     "type": "npm",
     "package": "yarn"
   },
   "install": {
-    "termux": ["npm install -g yarn"],
-    "linux": ["npm install -g yarn"]
+    "termux": [
+      "npm install -g yarn"
+    ],
+    "linux": [
+      "npm install -g yarn"
+    ]
   },
   "update": {
-    "termux": ["npm install -g yarn@latest"],
-    "linux": ["npm install -g yarn@latest"]
+    "termux": [
+      "npm install -g yarn@latest"
+    ],
+    "linux": [
+      "npm install -g yarn@latest"
+    ]
   },
   "remove": {
-    "termux": ["npm uninstall -g yarn"],
-    "linux": ["npm uninstall -g yarn"]
-  }
+    "termux": [
+      "npm uninstall -g yarn"
+    ],
+    "linux": [
+      "npm uninstall -g yarn"
+    ]
+  },
+  "size_hint": "~10 MB"
 }

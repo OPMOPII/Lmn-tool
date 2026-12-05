@@ -18,15 +18,32 @@
     "type": "none"
   },
   "install": {
-    "termux": ["pkg update -y", "pkg install -y wget"],
-    "linux": ["sudo apt-get update", "sudo apt-get install -y wget"]
+    "termux": [
+      "pkg update -y",
+      "pkg install -y wget"
+    ],
+    "linux": [
+      "sudo apt-get update",
+      "sudo apt-get install -y wget"
+    ]
   },
   "update": {
-    "termux": ["pkg update -y", "pkg upgrade -y wget"],
-    "linux": ["sudo apt-get update", "sudo apt-get install --only-upgrade -y wget"]
+    "termux": [
+      "pkg update -y",
+      "pkg upgrade -y wget"
+    ],
+    "linux": [
+      "sudo apt-get update",
+      "sudo apt-get install --only-upgrade -y wget"
+    ]
   },
   "remove": {
-    "termux": ["pkg uninstall -y wget"],
-    "linux": ["sudo apt-get remove -y wget"]
-  }
+    "termux": [
+      "pkg uninstall -y wget"
+    ],
+    "linux": [
+      "sudo apt-get remove -y wget"
+    ]
+  },
+  "size_hint": "~3 MB"
 }

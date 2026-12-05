@@ -18,15 +18,32 @@
     "type": "none"
   },
   "install": {
-    "termux": ["pkg update -y", "pkg install -y android-tools"],
-    "linux": ["sudo apt-get update", "sudo apt-get install -y android-tools-adb android-tools-fastboot"]
+    "termux": [
+      "pkg update -y",
+      "pkg install -y android-tools"
+    ],
+    "linux": [
+      "sudo apt-get update",
+      "sudo apt-get install -y android-tools-adb android-tools-fastboot"
+    ]
   },
   "update": {
-    "termux": ["pkg update -y", "pkg upgrade -y android-tools"],
-    "linux": ["sudo apt-get update", "sudo apt-get install --only-upgrade -y android-tools-adb"]
+    "termux": [
+      "pkg update -y",
+      "pkg upgrade -y android-tools"
+    ],
+    "linux": [
+      "sudo apt-get update",
+      "sudo apt-get install --only-upgrade -y android-tools-adb"
+    ]
   },
   "remove": {
-    "termux": ["pkg uninstall -y android-tools"],
-    "linux": ["sudo apt-get remove -y android-tools-adb android-tools-fastboot"]
-  }
+    "termux": [
+      "pkg uninstall -y android-tools"
+    ],
+    "linux": [
+      "sudo apt-get remove -y android-tools-adb android-tools-fastboot"
+    ]
+  },
+  "size_hint": "~25 MB"
 }

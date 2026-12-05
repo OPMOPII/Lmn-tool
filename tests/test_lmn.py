@@ -36,19 +36,21 @@ class LmnCliTests(unittest.TestCase):
         code, out = self._run("version")
         self.assertEqual(code, 0)
         self.assertIn(VERSION, out)
+        self.assertIn("Build", out)
         manifest = json.loads((REPO_ROOT / "version.json").read_text(encoding="utf-8"))
         self.assertEqual(manifest["version"], VERSION)
         self.assertEqual(
             manifest["sha256"],
             hashlib.sha256((REPO_ROOT / "lmn").read_bytes()).hexdigest(),
         )
-        for pkg_file in (REPO_ROOT / "packages").glob("*.json"):
-            rel = f"packages/{pkg_file.name}"
-            self.assertIn(rel, manifest["files"])
-            self.assertEqual(
-                manifest["files"][rel],
-                hashlib.sha256(pkg_file.read_bytes()).hexdigest(),
-            )
+        for sub_name, glob_pat in (("packages", "*.json"), ("templates", "*.json"), ("plugins", "*.py")):
+            for item in (REPO_ROOT / sub_name).glob(glob_pat):
+                rel = f"{sub_name}/{item.name}"
+                self.assertIn(rel, manifest["files"])
+                self.assertEqual(
+                    manifest["files"][rel],
+                    hashlib.sha256(item.read_bytes()).hexdigest(),
+                )
 
     def test_help_and_section_filtering(self) -> None:
         code_all, out_all = self._run("help")
@@ -192,8 +194,8 @@ class LmnCliTests(unittest.TestCase):
         self.assertIn("SHA256", out_hash)
 
     def test_update_helpers(self) -> None:
-        self.assertEqual(version_tuple("2.1.0"), (2, 1, 0))
-        self.assertEqual(read_embedded_version('VERSION = "2.1.0"\n'), "2.1.0")
+        self.assertEqual(version_tuple("2.2.0"), (2, 2, 0))
+        self.assertEqual(read_embedded_version('VERSION = "2.2.0"\n'), "2.2.0")
         with self.assertRaises(ValueError):
             read_embedded_version("print('no version')")
 
@@ -203,6 +205,153 @@ class LmnCliTests(unittest.TestCase):
         self.assertEqual(read_embedded_version(source), VERSION)
         self.assertIn('APP_NAME = "Lmn Tool"', source)
         self.assertIn("def main(", source)
+
+    def test_v22_install_info_status_and_all_update(self) -> None:
+        code_info, out_info = self._run("install", "info", "flutter")
+        self.assertEqual(code_info, 0)
+        self.assertIn("Flutter (flutter)", out_info)
+        self.assertIn("Size", out_info)
+        self.assertIn("Requirements", out_info)
+
+        code_status, out_status = self._run("status")
+        self.assertEqual(code_status, 0)
+        self.assertIn(VERSION, out_status)
+        self.assertIn("Tools", out_status)
+        self.assertIn("Storage", out_status)
+
+        fake_manifest = json.dumps({"version": "9.9.9", "script": "lmn", "sha256": "0" * 64}).encode("utf-8")
+        with (
+            patch("lmn_tool.core.fetch_update_bytes", return_value=fake_manifest),
+            patch("lmn_tool.core.fetch_latest_version", return_value=None),
+            patch("builtins.input", return_value="n"),
+        ):
+            code_all, out_all = self._run("all", "update")
+        self.assertEqual(code_all, 0)
+        self.assertIn("Update cancelled", out_all)
+
+    def test_v22_templates_project_doctor_and_workspaces(self) -> None:
+        code_tpl, out_tpl = self._run("template", "list")
+        self.assertEqual(code_tpl, 0)
+        self.assertIn("android-compose", out_tpl)
+        self.assertIn("flutter-app", out_tpl)
+        self.assertIn("python-cli", out_tpl)
+        self.assertIn("react-website", out_tpl)
+
+        with tempfile.TemporaryDirectory() as tmp:
+            code_new, out_new = self._run("new", "CliDemo", "--template", "python-cli", "--path", tmp)
+            self.assertEqual(code_new, 0)
+            self.assertIn("Created CLI Tool (Python) project", out_new)
+            proj_dir = Path(tmp) / "CliDemo"
+            self.assertTrue((proj_dir / "src" / "main.py").is_file())
+
+            code_pdoc, out_pdoc = self._run("project", "doctor", str(proj_dir))
+            self.assertEqual(code_pdoc, 0)
+            self.assertIn("Project Doctor: CliDemo", out_pdoc)
+            self.assertIn("Python", out_pdoc)
+
+        code_ws, out_ws = self._run("workspace", "list")
+        self.assertEqual(code_ws, 0)
+        self.assertIn("mobile-dev", out_ws)
+        self.assertIn("web-dev", out_ws)
+
+        with tempfile.TemporaryDirectory() as tmp_ws:
+            ws_dir = Path(tmp_ws) / "workspaces"
+            hist_file = Path(tmp_ws) / "history.json"
+            with (
+                patch("lmn_tool.workspace.WORKSPACES_DIR", ws_dir),
+                patch("lmn_tool.history.HISTORY_FILE", hist_file),
+                patch("builtins.input", return_value="n"),
+            ):
+                code_cr, out_cr = self._run("workspace", "create", "python-dev")
+                self.assertEqual(code_cr, 0)
+                self.assertTrue((ws_dir / "python-dev.json").is_file())
+                code_chk, out_chk = self._run("workspace", "check", "python-dev")
+                self.assertIn(code_chk, (0, 1))
+                self.assertIn("Workspace Check: python-dev", out_chk)
+
+    def test_v22_find_security_plugins_history_and_maintenance(self) -> None:
+        code_find, out_find = self._run("find", "flutter")
+        self.assertEqual(code_find, 0)
+        self.assertIn("Installable Packages:", out_find)
+        self.assertIn("flutter", out_find)
+
+        code_plg, out_plg = self._run("plugin", "list")
+        self.assertEqual(code_plg, 0)
+        self.assertIn("hello", out_plg)
+        code_run, out_run = self._run("plugin", "run", "hello", "Termux")
+        self.assertEqual(code_run, 0)
+        self.assertIn("Hello, Termux!", out_run)
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            secret_file = root / "config.py"
+            fake_key = "AIzaSyD" + "123456789012345678901234567890"
+            secret_file.write_text(f'API_KEY = "{fake_key}"\n', encoding="utf-8")
+            (root / ".env").write_text("SECRET=demo\n", encoding="utf-8")
+            code_sec, out_sec = self._run("security", "scan", str(root))
+            self.assertEqual(code_sec, 1)
+            self.assertIn("HIGH", out_sec)
+            self.assertNotIn(fake_key, out_sec)  # masked
+            self.assertIn(".env", out_sec)
+
+            hist_file = root / "history.json"
+            created_dir = root / "TempProj"
+            created_dir.mkdir()
+            with patch("lmn_tool.history.HISTORY_FILE", hist_file):
+                from lmn_tool.history import record_event
+
+                record_event(
+                    "project_create",
+                    "TempProj",
+                    undo_data={"type": "remove_dir", "path": str(created_dir)},
+                )
+                code_hist, out_hist = self._run("history")
+                self.assertEqual(code_hist, 0)
+                self.assertIn("TempProj", out_hist)
+
+                code_undo, out_undo = self._run("history", "undo", "-y")
+                self.assertEqual(code_undo, 0)
+                self.assertFalse(created_dir.exists())
+                self.assertIn("Undone:", out_undo)
+
+    def test_v22_backup_auto_restore_and_clean_smart(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            projects_dir = root / "Projects"
+            backups_dir = root / "LmnBackups"
+            config_dir = root / "config"
+            data_dir = root / "data"
+            cache_dir = root / "cache"
+            for d in (projects_dir, backups_dir, config_dir, data_dir, cache_dir):
+                d.mkdir(parents=True)
+            (projects_dir / "Demo").mkdir()
+            (projects_dir / "Demo" / "app.py").write_text("print('hi')\n", encoding="utf-8")
+            (cache_dir / "tmp.bin").write_bytes(b"12345")
+
+            with (
+                patch("lmn_tool.ops.get_projects_root", return_value=projects_dir),
+                patch("lmn_tool.ops.BACKUPS_DIR", backups_dir),
+                patch("lmn_tool.ops.CONFIG_DIR", config_dir),
+                patch("lmn_tool.ops.DATA_DIR", data_dir),
+                patch("lmn_tool.ops.CACHE_DIR", cache_dir),
+                patch("lmn_tool.history.HISTORY_FILE", data_dir / "history.json"),
+            ):
+                code_ba, out_ba = self._run("backup", "auto")
+                self.assertEqual(code_ba, 0)
+                self.assertIn("Auto backup created:", out_ba)
+                zips = list(backups_dir.glob("lmn_auto_*.zip"))
+                self.assertEqual(len(zips), 1)
+
+                (projects_dir / "Demo" / "app.py").unlink()
+                code_rs, out_rs = self._run("backup", "restore", str(zips[0]), "-y")
+                self.assertEqual(code_rs, 0)
+                self.assertIn("Restored", out_rs)
+                self.assertTrue((projects_dir / "Demo" / "app.py").is_file())
+
+                code_cs, out_cs = self._run("clean", "smart", "-y")
+                self.assertEqual(code_cs, 0)
+                self.assertIn("Smart clean removed", out_cs)
+                self.assertFalse(cache_dir.exists())
 
     def test_mobile_terminal_layout(self) -> None:
         with patch.dict(os.environ, {"COLUMNS": "40"}):

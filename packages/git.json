@@ -20,15 +20,32 @@
     "repo": "git/git"
   },
   "install": {
-    "termux": ["pkg update -y", "pkg install -y git"],
-    "linux": ["sudo apt-get update", "sudo apt-get install -y git"]
+    "termux": [
+      "pkg update -y",
+      "pkg install -y git"
+    ],
+    "linux": [
+      "sudo apt-get update",
+      "sudo apt-get install -y git"
+    ]
   },
   "update": {
-    "termux": ["pkg update -y", "pkg upgrade -y git"],
-    "linux": ["sudo apt-get update", "sudo apt-get install --only-upgrade -y git"]
+    "termux": [
+      "pkg update -y",
+      "pkg upgrade -y git"
+    ],
+    "linux": [
+      "sudo apt-get update",
+      "sudo apt-get install --only-upgrade -y git"
+    ]
   },
   "remove": {
-    "termux": ["pkg uninstall -y git"],
-    "linux": ["sudo apt-get remove -y git"]
-  }
+    "termux": [
+      "pkg uninstall -y git"
+    ],
+    "linux": [
+      "sudo apt-get remove -y git"
+    ]
+  },
+  "size_hint": "~35 MB"
 }
