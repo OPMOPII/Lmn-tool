@@ -26,7 +26,7 @@ import zipfile
 from pathlib import Path
 from typing import Iterable, Optional, Sequence
 
-VERSION = "1.1.0"
+VERSION = "1.2.0"
 APP_NAME = "Lmn Tool"
 UPDATE_REPO = "OPMOPII/Lmn-tool"
 UPDATE_BRANCH = "main"
