@@ -77,7 +77,12 @@ with tempfile.TemporaryDirectory(prefix="lmn-install-") as _tmp:
 
     # Remove obsolete legacy modules (e.g., old core.py / utils.py) & __pycache__
     pkg_dir = install_dir / "lmn_tool"
-    if pkg_dir.is_dir():
+    if (
+        pkg_dir.is_dir()
+        and "lmn_tool/__init__.py" in staged
+        and "lmn_tool/core/cli.py" in staged
+        and "lmn_tool/commands/update/__init__.py" in staged
+    ):
         for old_py in pkg_dir.rglob("*.py"):
             rel_old = str(old_py.relative_to(install_dir)).replace(os.sep, "/")
             if rel_old not in staged:

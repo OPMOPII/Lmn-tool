@@ -133,7 +133,7 @@ function formatTimer(seconds: number): string {
 export function App() {
   const [entries, setEntries] = useState<TerminalEntry[]>([]);
   const [commands, setCommands] = useState<CommandCatalogItem[]>([]);
-  const [version, setVersion] = useState('2.4.0');
+  const [version, setVersion] = useState('2.5.0');
   const [input, setInput] = useState('');
   const [history, setHistory] = useState<string[]>([]);
   const [historyIndex, setHistoryIndex] = useState<number>(-1);

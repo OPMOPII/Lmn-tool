@@ -407,7 +407,7 @@ def _update_core(args: argparse.Namespace) -> int:
             resolved_cand = candidate.resolve() if candidate.exists() else candidate
             if resolved_cand not in primary_set:
                 primary_set.add(resolved_cand)
-                lmn_targets.append(candidate)
+                lmn_targets.append(resolved_cand)
         for extra_bin in _extra_lmn_bin_copies(primary_set):
             lmn_targets.append(extra_bin)
 
@@ -418,8 +418,12 @@ def _update_core(args: argparse.Namespace) -> int:
             else:
                 _atomic_write_file(pkg_root / rel_path, payload)
 
-        # Clean up obsolete legacy modules & bytecode when applying a complete package manifest
-        if "lmn_tool/__init__.py" in files_to_verify:
+        # Clean up obsolete legacy modules & bytecode only when manifest is confirmed complete
+        has_complete_pkg_manifest = all(
+            req in files_to_verify
+            for req in ("lmn_tool/__init__.py", "lmn_tool/core/cli.py", "lmn_tool/commands/update/__init__.py")
+        )
+        if has_complete_pkg_manifest:
             pkg_dir = pkg_root / "lmn_tool"
             if pkg_dir.is_dir():
                 for old_py in pkg_dir.rglob("*.py"):

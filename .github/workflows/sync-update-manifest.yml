@@ -10,6 +10,8 @@ on:
       - packages/**
       - templates/**
       - plugins/**
+      - chatgpt_app/**
+      - deploy/**
       - install.sh
       - tests/**
   pull_request:
@@ -72,20 +74,29 @@ jobs:
               raise SystemExit("lmn must define VERSION as a numeric version such as 2.1.0")
 
           files = {"lmn": hashlib.sha256(source).hexdigest()}
-          for py_file in sorted(Path("lmn_tool").glob("*.py")):
-              files[py_file.as_posix()] = hashlib.sha256(py_file.read_bytes()).hexdigest()
-          for pkg_file in sorted(Path("packages").glob("*.json")):
-              files[pkg_file.as_posix()] = hashlib.sha256(pkg_file.read_bytes()).hexdigest()
-          for tpl_file in sorted(Path("templates").glob("*.json")):
-              files[tpl_file.as_posix()] = hashlib.sha256(tpl_file.read_bytes()).hexdigest()
-          for plg_file in sorted(Path("plugins").glob("*.py")):
-              files[plg_file.as_posix()] = hashlib.sha256(plg_file.read_bytes()).hexdigest()
+          rules = (
+              ("lmn_tool", ("*.py",)),
+              ("packages", ("*.json",)),
+              ("templates", ("*.json",)),
+              ("plugins", ("*.py", "*.json")),
+              ("chatgpt_app", ("*.json", "*.md")),
+              ("deploy", ("*.conf", "*.yml")),
+          )
+          for folder, patterns in rules:
+              root = Path(folder)
+              if not root.is_dir():
+                  continue
+              for pat in patterns:
+                  for item in sorted(root.rglob(pat)):
+                      if "__pycache__" in item.parts or any(p.startswith(".") for p in item.parts):
+                          continue
+                      files[item.as_posix()] = hashlib.sha256(item.read_bytes()).hexdigest()
 
           manifest = {
               "version": version,
               "script": "lmn",
               "sha256": files["lmn"],
-              "files": files,
+              "files": dict(sorted(files.items())),
           }
           Path("version.json").write_text(
               json.dumps(manifest, indent=2) + "\n", encoding="utf-8"

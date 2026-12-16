@@ -18,11 +18,43 @@ import urllib.request
 from pathlib import Path
 from typing import Optional, Sequence
 
-VERSION = "2.4.0"
+VERSION = "2.5.0"
 APP_NAME = "Lmn Tool"
 UPDATE_REPO = "OPMOPII/Lmn-tool"
 UPDATE_BRANCH = "main"
 INSTALL_SHARE_DIR = Path.home() / ".local" / "share" / "lmn-tool"
+
+REQUIRED_V2_MODULES = (
+    "lmn_tool/__init__.py",
+    "lmn_tool/main.py",
+    "lmn_tool/core/__init__.py",
+    "lmn_tool/core/cli.py",
+    "lmn_tool/core/command_loader.py",
+    "lmn_tool/core/config.py",
+    "lmn_tool/core/logger.py",
+    "lmn_tool/core/plugin_loader.py",
+    "lmn_tool/core/security.py",
+    "lmn_tool/commands/__init__.py",
+    "lmn_tool/commands/bridge/__init__.py",
+    "lmn_tool/commands/doctor/__init__.py",
+    "lmn_tool/commands/git/__init__.py",
+    "lmn_tool/commands/mcp/__init__.py",
+    "lmn_tool/commands/plugins/__init__.py",
+    "lmn_tool/commands/python/__init__.py",
+    "lmn_tool/commands/sandbox/__init__.py",
+    "lmn_tool/commands/update/__init__.py",
+    "lmn_tool/bridge/__init__.py",
+    "lmn_tool/bridge/android_bridge.py",
+    "lmn_tool/mcp/__init__.py",
+    "lmn_tool/mcp/auth.py",
+    "lmn_tool/mcp/bundle.py",
+    "lmn_tool/mcp/plugin_adapter.py",
+    "lmn_tool/mcp/schema.py",
+    "lmn_tool/mcp/server.py",
+    "lmn_tool/mcp/tools.py",
+    "lmn_tool/sandbox/__init__.py",
+    "lmn_tool/sandbox/runner.py",
+)
 
 
 def _find_package_root() -> Optional[Path]:
@@ -126,14 +158,14 @@ def _bootstrap_package() -> Path:
             json.loads(payload.decode("utf-8"))
         staged[rel_str] = payload
 
-    if "lmn_tool/__init__.py" not in staged:
+    if not all(req in staged for req in ("lmn_tool/__init__.py", "lmn_tool/core/cli.py", "lmn_tool/commands/update/__init__.py")):
         raise ValueError("Incomplete lmn_tool package in release manifest.")
 
     INSTALL_SHARE_DIR.mkdir(parents=True, exist_ok=True)
     for rel_path, payload in staged.items():
         _atomic_write_bytes(INSTALL_SHARE_DIR / rel_path, payload, executable=(rel_path == "lmn"))
 
-    # Remove stale legacy modules (e.g. core.py / utils.py) & __pycache__ so imports stay clean
+    # Remove stale legacy modules (e.g. core.py / utils.py) & __pycache__ only when manifest is complete
     pkg_dir = INSTALL_SHARE_DIR / "lmn_tool"
     if pkg_dir.is_dir():
         for old_py in pkg_dir.rglob("*.py"):
@@ -154,20 +186,7 @@ def _ensure_package_ready() -> Path:
         init_text = (root / "lmn_tool" / "__init__.py").read_text(encoding="utf-8", errors="replace")
         has_pkgs = (root / "packages").is_dir() and any((root / "packages").glob("*.json"))
         has_tpls = (root / "templates").is_dir() and any((root / "templates").glob("*.json"))
-        has_v2_layout = all(
-            (root / rel).is_file()
-            for rel in (
-                "lmn_tool/main.py",
-                "lmn_tool/core/cli.py",
-                "lmn_tool/bridge/__init__.py",
-                "lmn_tool/commands/bridge/__init__.py",
-                "lmn_tool/mcp/server.py",
-                "lmn_tool/mcp/auth.py",
-                "lmn_tool/mcp/plugin_adapter.py",
-                "lmn_tool/mcp/schema.py",
-                "lmn_tool/sandbox/runner.py",
-            )
-        )
+        has_v2_layout = all((root / rel).is_file() for rel in REQUIRED_V2_MODULES)
         if f'VERSION = "{VERSION}"' in init_text and has_pkgs and has_tpls and has_v2_layout:
             return root
         # If running from ~/.local/share/lmn-tool or ~/bin after upgrade, sync modules & packages
@@ -200,8 +219,18 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
 
     try:
         from lmn_tool.main import main as cli_main
-    except ImportError:
-        from lmn_tool.cli import main as cli_main
+    except (ImportError, SyntaxError):
+        if pkg_root == INSTALL_SHARE_DIR or not (Path(__file__).resolve().parent / "lmn_tool").is_dir():
+            try:
+                pkg_root = _bootstrap_package()
+                for mod_name in [m for m in list(sys.modules) if m == "lmn_tool" or m.startswith("lmn_tool.")]:
+                    sys.modules.pop(mod_name, None)
+                from lmn_tool.main import main as cli_main
+            except Exception as repair_exc:
+                print(f"[ERR] Failed to repair Lmn Tool modules: {repair_exc}", file=sys.stderr)
+                return 1
+        else:
+            from lmn_tool.cli import main as cli_main
 
     return int(cli_main(args_list))
 
