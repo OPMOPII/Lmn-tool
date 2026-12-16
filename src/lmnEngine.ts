@@ -9,7 +9,7 @@ import { generateAiText } from './geminiService.ts';
 
 const execFileAsync = promisify(execFile);
 
-export const VERSION = '2.2.0';
+export const VERSION = '2.3.0';
 export const APP_NAME = 'Lmn Tool';
 export const UPDATE_REPO = 'OPMOPII/Lmn-tool';
 export const UPDATE_BRANCH = 'main';
@@ -2886,9 +2886,10 @@ async function cmdMcp(args: string[]): Promise<{ stdout: string; stderr: string;
 }
 
 async function cmdUpdate(args: string[]): Promise<{ stdout: string; stderr: string; exitCode: number }> {
-  const scope = args[0] && !args[0].startsWith('-') ? args[0].toLowerCase() : 'core';
-  if (scope === 'plugins' || scope === 'all') {
-    return runPythonLmn(['update', ...args], 30_000);
+  const pythonBin = await whichExecutable('python3');
+  const lmnEntry = path.join(process.cwd(), 'lmn');
+  if (pythonBin && fs.existsSync(lmnEntry)) {
+    return runPythonLmn(['update', ...args], 60_000);
   }
   const checkOnly = args.includes('--check');
   const lines = [
@@ -2899,7 +2900,7 @@ async function cmdUpdate(args: string[]): Promise<{ stdout: string; stderr: stri
   ];
 
   try {
-    const url = `https://raw.githubusercontent.com/${UPDATE_REPO}/${UPDATE_BRANCH}/version.json`;
+    const url = `https://raw.githubusercontent.com/${UPDATE_REPO}/${UPDATE_BRANCH}/version.json?cb=${Date.now()}`;
     const controller = new AbortController();
     const timer = setTimeout(() => controller.abort(), UPDATE_TIMEOUT_MS);
     const response = await fetch(url, {

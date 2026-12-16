@@ -9,9 +9,11 @@ import hashlib
 import json
 import os
 import re
+import shutil
 import stat
 import sys
 import tempfile
+import time
 import urllib.error
 import urllib.parse
 import urllib.request
@@ -56,16 +58,18 @@ def _is_safe_relpath(rel_path: str) -> bool:
 
 
 def fetch_update_bytes(rel_path: str, max_bytes: int = MAX_UPDATE_FILE_SIZE) -> bytes:
-    """Fetch a repository file safely from GitHub raw content."""
+    """Fetch a repository file safely from GitHub raw content with CDN cache-busting."""
     if not _is_safe_relpath(rel_path):
         raise ValueError(f"Unsafe update file path: {rel_path}")
-    url = f"https://raw.githubusercontent.com/{UPDATE_REPO}/{UPDATE_BRANCH}/{rel_path}"
+    cb = int(time.time())
+    url = f"https://raw.githubusercontent.com/{UPDATE_REPO}/{UPDATE_BRANCH}/{rel_path}?cb={cb}"
     request = urllib.request.Request(
         url,
         headers={
             "User-Agent": f"lmn-tool/{VERSION}",
             "Accept": "text/plain, application/json",
-            "Cache-Control": "no-cache",
+            "Cache-Control": "no-cache, no-store, max-age=0",
+            "Pragma": "no-cache",
         },
     )
     with urllib.request.urlopen(request, timeout=UPDATE_TIMEOUT) as response:
@@ -123,8 +127,73 @@ def _create_update_backup(install_dir: Path, entry_path: Path) -> Path:
             if sub_dir.is_dir():
                 for pat in patterns:
                     for file in sub_dir.rglob(pat):
+                        if "__pycache__" in file.parts:
+                            continue
                         zf.write(file, arcname=str(file.relative_to(install_dir)))
     return backup_zip
+
+
+def _atomic_write_file(target: Path, payload: bytes, *, mode: Optional[int] = None) -> None:
+    target.parent.mkdir(parents=True, exist_ok=True)
+    fd, tmp_name = tempfile.mkstemp(prefix=".lmn-upd-", dir=str(target.parent))
+    tmp_path = Path(tmp_name)
+    try:
+        with os.fdopen(fd, "wb") as fh:
+            fh.write(payload)
+            fh.flush()
+            os.fsync(fh.fileno())
+        if mode is not None:
+            os.chmod(tmp_path, mode)
+        os.replace(tmp_path, target)
+    except Exception:
+        tmp_path.unlink(missing_ok=True)
+        raise
+
+
+def _detect_drifted_files(pkg_root: Path, entry_path: Path, files_to_verify: dict[str, str]) -> list[str]:
+    drifted: list[str] = []
+    for rel_path, expected_sha in files_to_verify.items():
+        if rel_path == "lmn":
+            candidates = [entry_path] if entry_path.is_file() else []
+            pkg_entry = pkg_root / "lmn"
+            if pkg_entry.is_file() and pkg_entry.resolve() != entry_path.resolve():
+                candidates.append(pkg_entry)
+            if not candidates:
+                drifted.append(rel_path)
+                continue
+            if any(hashlib.sha256(c.read_bytes()).hexdigest() != expected_sha for c in candidates):
+                drifted.append(rel_path)
+        else:
+            dest = pkg_root / rel_path
+            if not dest.is_file() or hashlib.sha256(dest.read_bytes()).hexdigest() != expected_sha:
+                drifted.append(rel_path)
+    return drifted
+
+
+def _extra_lmn_bin_copies(primary_targets: set[Path]) -> list[Path]:
+    """Locate any standalone (non-symlink) copies of `lmn` on common Termux/Linux bin paths."""
+    candidates = [
+        Path.home() / "bin" / "lmn",
+        Path.home() / ".local" / "bin" / "lmn",
+    ]
+    prefix_env = os.environ.get("PREFIX", "").strip()
+    if prefix_env:
+        candidates.append(Path(prefix_env) / "bin" / "lmn")
+
+    extras: list[Path] = []
+    for cand in candidates:
+        try:
+            if not cand.exists() or cand.is_symlink() or not cand.is_file():
+                continue
+            resolved = cand.resolve()
+            if resolved in primary_targets:
+                continue
+            head = cand.read_text(encoding="utf-8", errors="ignore")[:1024]
+            if 'APP_NAME = "Lmn Tool"' in head:
+                extras.append(cand)
+        except OSError:
+            continue
+    return extras
 
 
 def _update_plugins(args: argparse.Namespace) -> int:
@@ -139,7 +208,7 @@ def _update_plugins(args: argparse.Namespace) -> int:
 
     print("Checking GitHub plugin manifest...")
     try:
-        manifest_bytes = fetcher("version.json", max_bytes=64_000)
+        manifest_bytes = fetcher("version.json", max_bytes=128_000)
         manifest = json.loads(manifest_bytes.decode("utf-8"))
         files = manifest.get("files") if isinstance(manifest, dict) else None
         if not isinstance(files, dict):
@@ -208,12 +277,19 @@ def _update_plugins(args: argparse.Namespace) -> int:
         return 1
 
     for target, payload in staged:
-        target.parent.mkdir(parents=True, exist_ok=True)
-        target.write_bytes(payload)
+        _atomic_write_file(target, payload)
 
     audit_log("plugin_update", status="ok", details={"files_updated": len(staged)})
     ok(f"Updated {len(staged)} plugin file(s) successfully.")
     return 0
+
+
+def _resolve_install_locations() -> tuple[Path, Path]:
+    pkg_root = Path(__file__).resolve().parents[3]
+    entry_path = Path(sys.argv[0]).resolve() if sys.argv else pkg_root / "lmn"
+    if not entry_path.is_file() or entry_path.name != "lmn":
+        entry_path = pkg_root / "lmn"
+    return pkg_root, entry_path
 
 
 def _update_core(args: argparse.Namespace) -> int:
@@ -223,8 +299,11 @@ def _update_core(args: argparse.Namespace) -> int:
     print("Checking GitHub...")
 
     fetcher = _resolve_fetch_update_bytes()
+    force = bool(getattr(args, "force", False))
+    check_only = bool(getattr(args, "check", False))
+
     try:
-        manifest_bytes = fetcher("version.json", max_bytes=64_000)
+        manifest_bytes = fetcher("version.json", max_bytes=128_000)
         manifest = json.loads(manifest_bytes.decode("utf-8"))
         if not isinstance(manifest, dict):
             raise ValueError("The update manifest must be a JSON object.")
@@ -257,14 +336,23 @@ def _update_core(args: argparse.Namespace) -> int:
 
     print(f"Latest version    : {latest_version}")
     current_tuple = version_tuple(VERSION)
+    pkg_root, entry_path = _resolve_install_locations()
+    drifted_files = _detect_drifted_files(pkg_root, entry_path, files_to_verify)
 
-    if latest_tuple == current_tuple:
-        ok("Lmn Tool is already up to date.")
-        return 0
-    if latest_tuple < current_tuple:
+    if latest_tuple < current_tuple and not force:
         warn("Remote version is older than the local version. Nothing was changed.")
         return 0
-    if getattr(args, "check", False):
+
+    if latest_tuple == current_tuple and not force:
+        if not drifted_files:
+            ok(f"Lmn Tool is already up to date (v{VERSION}).")
+            return 0
+        if check_only:
+            ok(f"Remote v{latest_version} has {len(drifted_files)} updated/missing file(s).")
+            print("Run 'lmn update' to download, verify, backup, and sync.")
+            return 0
+        print(f"Detected {len(drifted_files)} modified/missing file(s) in v{latest_version}; syncing...")
+    elif check_only:
         ok(f"Update available: {VERSION} -> {latest_version} ({len(files_to_verify)} file(s))")
         print("Run 'lmn update' to download, verify, backup, and install.")
         return 0
@@ -293,37 +381,43 @@ def _update_core(args: argparse.Namespace) -> int:
         error(f"Update verification failed (existing installation untouched): {exc}")
         return 1
 
-    entry_path = Path(sys.argv[0]).resolve()
-    if not entry_path.is_file() or entry_path.name != "lmn":
-        entry_path = Path(__file__).resolve().parents[3] / "lmn"
-
-    pkg_root = Path(__file__).resolve().parents[3]
-    if not entry_path.is_file():
+    if not entry_path.is_file() and "lmn" not in staged:
         error(f"Cannot locate installed lmn executable: {entry_path}")
         return 1
 
     try:
         backup_zip = _create_update_backup(pkg_root, entry_path)
-        original_mode = stat.S_IMODE(entry_path.stat().st_mode)
+        original_mode = stat.S_IMODE(entry_path.stat().st_mode) if entry_path.is_file() else 0o755
+        exec_mode = original_mode | stat.S_IXUSR | stat.S_IXGRP | stat.S_IXOTH
 
-        with tempfile.TemporaryDirectory(prefix="lmn-stage-") as _stage_dir:
-            for rel_path, payload in staged.items():
-                dest_dir = entry_path.parent if rel_path == "lmn" else pkg_root
-                target = dest_dir / rel_path if rel_path != "lmn" else entry_path
-                target.parent.mkdir(parents=True, exist_ok=True)
-                fd, tmp_name = tempfile.mkstemp(prefix=".lmn-upd-", dir=str(target.parent))
-                tmp_path = Path(tmp_name)
-                try:
-                    with os.fdopen(fd, "wb") as fh:
-                        fh.write(payload)
-                        fh.flush()
-                        os.fsync(fh.fileno())
-                    if rel_path == "lmn":
-                        os.chmod(tmp_path, original_mode | stat.S_IXUSR)
-                    os.replace(tmp_path, target)
-                except Exception:
-                    tmp_path.unlink(missing_ok=True)
-                    raise
+        lmn_targets: list[Path] = []
+        primary_set: set[Path] = set()
+        for candidate in (entry_path, pkg_root / "lmn"):
+            resolved_cand = candidate.resolve() if candidate.exists() else candidate
+            if resolved_cand not in primary_set:
+                primary_set.add(resolved_cand)
+                lmn_targets.append(candidate)
+        for extra_bin in _extra_lmn_bin_copies(primary_set):
+            lmn_targets.append(extra_bin)
+
+        for rel_path, payload in staged.items():
+            if rel_path == "lmn":
+                for lmn_dest in lmn_targets:
+                    _atomic_write_file(lmn_dest, payload, mode=exec_mode)
+            else:
+                _atomic_write_file(pkg_root / rel_path, payload)
+
+        # Clean up obsolete legacy modules & bytecode when applying a complete package manifest
+        if "lmn_tool/__init__.py" in files_to_verify:
+            pkg_dir = pkg_root / "lmn_tool"
+            if pkg_dir.is_dir():
+                for old_py in pkg_dir.rglob("*.py"):
+                    rel_old = str(old_py.relative_to(pkg_root)).replace(os.sep, "/")
+                    if rel_old not in files_to_verify:
+                        old_py.unlink(missing_ok=True)
+                for cache_dir in pkg_dir.rglob("__pycache__"):
+                    if cache_dir.is_dir():
+                        shutil.rmtree(cache_dir, ignore_errors=True)
 
         record_event(
             "lmn_update",
@@ -334,8 +428,8 @@ def _update_core(args: argparse.Namespace) -> int:
                 "install_dir": str(pkg_root),
             },
         )
-        audit_log("lmn_update", status="ok", details={"from": VERSION, "to": latest_version})
-        ok(f"Updated successfully: {VERSION} -> {latest_version}")
+        audit_log("lmn_update", status="ok", details={"from": VERSION, "to": latest_version, "files": len(staged)})
+        ok(f"Updated successfully: {VERSION} -> {latest_version} ({len(staged)} file(s) synced)")
         print(f"Backup saved to: {backup_zip}")
         print("Run 'lmn version' to verify the new version.")
         return 0
@@ -368,7 +462,7 @@ def cmd_all_update(args: argparse.Namespace) -> int:
     lmn_has_update = False
     print("Checking Lmn Tool release...")
     try:
-        manifest_bytes = fetcher("version.json", max_bytes=64_000)
+        manifest_bytes = fetcher("version.json", max_bytes=128_000)
         manifest = json.loads(manifest_bytes.decode("utf-8"))
         remote_ver = str(manifest.get("version", "")).strip()
         if remote_ver:
@@ -376,7 +470,15 @@ def cmd_all_update(args: argparse.Namespace) -> int:
                 lmn_has_update = True
                 print(f"  ↑ Lmn Tool     : {VERSION} -> {remote_ver} (update available)")
             else:
-                print(f"  ✓ Lmn Tool     : {VERSION} (up to date)")
+                raw_files = manifest.get("files") if isinstance(manifest.get("files"), dict) else {}
+                files_map = {"lmn": str(manifest.get("sha256", "")).lower(), **{str(k): str(v).lower() for k, v in raw_files.items()}}
+                pkg_root, entry_path = _resolve_install_locations()
+                drifted = _detect_drifted_files(pkg_root, entry_path, files_map) if raw_files else []
+                if drifted:
+                    lmn_has_update = True
+                    print(f"  ↑ Lmn Tool     : {VERSION} ({len(drifted)} file(s) out of sync)")
+                else:
+                    print(f"  ✓ Lmn Tool     : {VERSION} (up to date)")
     except (urllib.error.URLError, TimeoutError, OSError, json.JSONDecodeError, ValueError) as exc:
         warn(f"  Could not reach GitHub for Lmn Tool update ({exc}).")
 
@@ -426,14 +528,13 @@ def cmd_all_update(args: argparse.Namespace) -> int:
 
     exit_code = 0
     if lmn_has_update:
-        rc = _update_core(argparse.Namespace(check=False))
+        rc = _update_core(argparse.Namespace(check=False, force=False))
         if rc != 0:
             exit_code = rc
         else:
             registry = load_packages()
     elif outdated:
-        pkg_root = Path(__file__).resolve().parents[3]
-        entry_path = pkg_root / "lmn"
+        pkg_root, entry_path = _resolve_install_locations()
         try:
             backup_zip = _create_update_backup(pkg_root, entry_path)
             record_event(

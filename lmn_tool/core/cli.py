@@ -518,6 +518,7 @@ def cmd_self_test(_args: argparse.Namespace) -> int:
                 )
             files_map = data.get("files") or {}
             for sub_name, glob_pats in (
+                ("lmn_tool", ("*.py",)),
                 ("packages", ("*.json",)),
                 ("templates", ("*.json",)),
                 ("plugins", ("*.py", "*.json")),
@@ -550,6 +551,7 @@ def _register_core_subcommands(sub, include_top_status: bool = False) -> None:
     p = sub.add_parser("update", help="Check and install updates (core, plugins, or all)")
     p.add_argument("scope", nargs="?", choices=("core", "plugins", "all"), default="core")
     p.add_argument("--check", action="store_true", help="Check for updates without installing")
+    p.add_argument("-f", "--force", action="store_true", help="Force reinstall/sync even if version matches")
     p.add_argument("-y", "--yes", action="store_true")
     p.set_defaults(func=cmd_update)
 

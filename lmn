@@ -7,15 +7,18 @@ import hashlib
 import json
 import os
 import re
+import shutil
+import stat
 import sys
 import tempfile
+import time
 import urllib.error
 import urllib.parse
 import urllib.request
 from pathlib import Path
 from typing import Optional, Sequence
 
-VERSION = "2.2.0"
+VERSION = "2.3.0"
 APP_NAME = "Lmn Tool"
 UPDATE_REPO = "OPMOPII/Lmn-tool"
 UPDATE_BRANCH = "main"
@@ -43,13 +46,19 @@ def _is_safe_relpath(rel_path: str) -> bool:
     return bool(parts) and all(p not in {"", ".", ".."} for p in parts)
 
 
-def _fetch_raw(rel_path: str) -> bytes:
+def _fetch_raw(rel_path: str, *, cache_bust: bool = False) -> bytes:
     if not _is_safe_relpath(rel_path):
         raise ValueError(f"Unsafe path: {rel_path}")
     url = f"https://raw.githubusercontent.com/{UPDATE_REPO}/{UPDATE_BRANCH}/{rel_path}"
+    if cache_bust:
+        url = f"{url}?cb={int(time.time())}"
     req = urllib.request.Request(
         url,
-        headers={"User-Agent": f"lmn-tool/{VERSION}", "Cache-Control": "no-cache"},
+        headers={
+            "User-Agent": f"lmn-tool/{VERSION}",
+            "Cache-Control": "no-cache, no-store, max-age=0",
+            "Pragma": "no-cache",
+        },
     )
     with urllib.request.urlopen(req, timeout=20) as resp:
         parsed = urllib.parse.urlparse(resp.geturl())
@@ -58,10 +67,27 @@ def _fetch_raw(rel_path: str) -> bytes:
         return resp.read(1_000_001)
 
 
+def _atomic_write_bytes(dest: Path, payload: bytes, *, executable: bool = False) -> None:
+    dest.parent.mkdir(parents=True, exist_ok=True)
+    fd, tmp_name = tempfile.mkstemp(prefix=".lmn-mod-", dir=str(dest.parent))
+    tmp_path = Path(tmp_name)
+    try:
+        with os.fdopen(fd, "wb") as fh:
+            fh.write(payload)
+            fh.flush()
+            os.fsync(fh.fileno())
+        if executable:
+            os.chmod(tmp_path, 0o755)
+        os.replace(tmp_path, dest)
+    except Exception:
+        tmp_path.unlink(missing_ok=True)
+        raise
+
+
 def _bootstrap_package() -> Path:
-    """Download and verify lmn_tool modules and packages/*.json when upgrading."""
+    """Download and verify lmn_tool modules, plugins, templates, and packages from GitHub."""
     print(f"[*] Finishing Lmn Tool v{VERSION} setup (downloading modules & packages from GitHub)...")
-    manifest = json.loads(_fetch_raw("version.json").decode("utf-8"))
+    manifest = json.loads(_fetch_raw("version.json", cache_bust=True).decode("utf-8"))
     files = manifest.get("files")
     if not isinstance(files, dict):
         raise ValueError("Remote version.json does not list package modules.")
@@ -69,19 +95,20 @@ def _bootstrap_package() -> Path:
     staged: dict[str, bytes] = {}
     for rel_path, expected_sha in files.items():
         rel_str = str(rel_path)
+        is_entry = rel_str == "lmn"
         is_mod = rel_str.startswith("lmn_tool/") and rel_str.endswith(".py")
         is_plugin = rel_str.startswith("plugins/") and (rel_str.endswith(".py") or rel_str.endswith(".json"))
         is_pkg = rel_str.startswith("packages/") and rel_str.endswith(".json")
         is_tpl = rel_str.startswith("templates/") and rel_str.endswith(".json")
-        if not (is_mod or is_plugin or is_pkg or is_tpl):
+        if not (is_entry or is_mod or is_plugin or is_pkg or is_tpl):
             continue
         sha_str = str(expected_sha).lower()
         if not _is_safe_relpath(rel_str) or not re.fullmatch(r"[0-9a-f]{64}", sha_str):
             raise ValueError(f"Invalid manifest entry: {rel_str}")
-        payload = _fetch_raw(rel_str)
+        payload = _fetch_raw(rel_str, cache_bust=True)
         if hashlib.sha256(payload).hexdigest() != sha_str:
             raise ValueError(f"SHA-256 verification failed for {rel_str}")
-        if rel_str.endswith(".py"):
+        if is_entry or rel_str.endswith(".py"):
             compile(payload.decode("utf-8"), rel_str, "exec")
         else:
             json.loads(payload.decode("utf-8"))
@@ -91,21 +118,19 @@ def _bootstrap_package() -> Path:
         raise ValueError("Incomplete lmn_tool package in release manifest.")
 
     INSTALL_SHARE_DIR.mkdir(parents=True, exist_ok=True)
-    with tempfile.TemporaryDirectory(prefix="lmn-boot-") as _tmp:
-        for rel_path, payload in staged.items():
-            dest = INSTALL_SHARE_DIR / rel_path
-            dest.parent.mkdir(parents=True, exist_ok=True)
-            fd, tmp_name = tempfile.mkstemp(prefix=".lmn-mod-", dir=str(dest.parent))
-            tmp_path = Path(tmp_name)
-            try:
-                with os.fdopen(fd, "wb") as fh:
-                    fh.write(payload)
-                    fh.flush()
-                    os.fsync(fh.fileno())
-                os.replace(tmp_path, dest)
-            except Exception:
-                tmp_path.unlink(missing_ok=True)
-                raise
+    for rel_path, payload in staged.items():
+        _atomic_write_bytes(INSTALL_SHARE_DIR / rel_path, payload, executable=(rel_path == "lmn"))
+
+    # Remove stale legacy modules (e.g. core.py / utils.py) & __pycache__ so imports stay clean
+    pkg_dir = INSTALL_SHARE_DIR / "lmn_tool"
+    if pkg_dir.is_dir():
+        for old_py in pkg_dir.rglob("*.py"):
+            rel_old = str(old_py.relative_to(INSTALL_SHARE_DIR)).replace(os.sep, "/")
+            if rel_old not in staged:
+                old_py.unlink(missing_ok=True)
+        for cache_dir in pkg_dir.rglob("__pycache__"):
+            if cache_dir.is_dir():
+                shutil.rmtree(cache_dir, ignore_errors=True)
 
     print(f"[OK] Modules & packages installed to {INSTALL_SHARE_DIR}")
     return INSTALL_SHARE_DIR
@@ -117,7 +142,16 @@ def _ensure_package_ready() -> Path:
         init_text = (root / "lmn_tool" / "__init__.py").read_text(encoding="utf-8", errors="replace")
         has_pkgs = (root / "packages").is_dir() and any((root / "packages").glob("*.json"))
         has_tpls = (root / "templates").is_dir() and any((root / "templates").glob("*.json"))
-        if f'VERSION = "{VERSION}"' in init_text and has_pkgs and has_tpls:
+        has_v2_layout = all(
+            (root / rel).is_file()
+            for rel in (
+                "lmn_tool/main.py",
+                "lmn_tool/core/cli.py",
+                "lmn_tool/mcp/server.py",
+                "lmn_tool/sandbox/runner.py",
+            )
+        )
+        if f'VERSION = "{VERSION}"' in init_text and has_pkgs and has_tpls and has_v2_layout:
             return root
         # If running from ~/.local/share/lmn-tool or ~/bin after upgrade, sync modules & packages
         if root == INSTALL_SHARE_DIR or not (Path(__file__).resolve().parent / "lmn_tool").is_dir():
@@ -147,7 +181,10 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
     if root_str not in sys.path:
         sys.path.insert(0, root_str)
 
-    from lmn_tool.cli import main as cli_main
+    try:
+        from lmn_tool.main import main as cli_main
+    except ImportError:
+        from lmn_tool.cli import main as cli_main
 
     return int(cli_main(args_list))
 

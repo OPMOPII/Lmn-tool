@@ -251,6 +251,55 @@ class PlatformV2Tests(unittest.TestCase):
             self.assertEqual(entries[0]["event"], "test_event")
             self.assertNotIn("AIzaSyD", entries[0]["details"]["secret"])
 
+    def test_core_update_replaces_files_cleans_stale_modules_and_updates_entry(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp) / "share"
+            bin_copy = Path(tmp) / "bin" / "lmn"
+            backups_dir = Path(tmp) / "backups"
+            (root / "lmn_tool").mkdir(parents=True)
+            bin_copy.parent.mkdir(parents=True)
+
+            old_lmn = b'#!/usr/bin/env python3\nAPP_NAME = "Lmn Tool"\nVERSION = "2.2.0"\n'
+            (root / "lmn").write_bytes(old_lmn)
+            bin_copy.write_bytes(old_lmn)
+            # Legacy files that must be pruned on update
+            (root / "lmn_tool" / "core.py").write_text("# stale\n", encoding="utf-8")
+            (root / "lmn_tool" / "utils.py").write_text("# stale\n", encoding="utf-8")
+            (root / "lmn_tool" / "__init__.py").write_text('VERSION = "2.2.0"\n', encoding="utf-8")
+
+            new_lmn = b'#!/usr/bin/env python3\nAPP_NAME = "Lmn Tool"\nVERSION = "2.4.0"\ndef main():\n    return 0\n'
+            new_init = b'VERSION = "2.4.0"\n'
+            new_cli = b"def ok():\n    return 0\n"
+            remote_files = {
+                "lmn": new_lmn,
+                "lmn_tool/__init__.py": new_init,
+                "lmn_tool/core/cli.py": new_cli,
+            }
+            manifest = {
+                "version": "2.4.0",
+                "script": "lmn",
+                "sha256": hashlib.sha256(new_lmn).hexdigest(),
+                "files": {k: hashlib.sha256(v).hexdigest() for k, v in remote_files.items()},
+            }
+            remote_files["version.json"] = json.dumps(manifest).encode("utf-8")
+
+            with (
+                patch("lmn_tool.core.fetch_update_bytes", side_effect=lambda rel, **_kw: remote_files[rel]),
+                patch("lmn_tool.commands.update._resolve_install_locations", return_value=(root, bin_copy)),
+                patch("lmn_tool.commands.update.BACKUPS_DIR", backups_dir),
+                patch("lmn_tool.commands.update.record_event"),
+            ):
+                rc, out = self._run("update")
+
+            self.assertEqual(rc, 0, out)
+            self.assertIn("Updated successfully", out)
+            self.assertEqual((root / "lmn").read_bytes(), new_lmn)
+            self.assertEqual(bin_copy.read_bytes(), new_lmn)
+            self.assertEqual((root / "lmn_tool" / "core" / "cli.py").read_bytes(), new_cli)
+            self.assertFalse((root / "lmn_tool" / "core.py").exists())
+            self.assertFalse((root / "lmn_tool" / "utils.py").exists())
+            self.assertTrue(any(backups_dir.glob("lmn_v*.zip")))
+
 
 if __name__ == "__main__":
     unittest.main()

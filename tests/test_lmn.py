@@ -43,9 +43,16 @@ class LmnCliTests(unittest.TestCase):
             manifest["sha256"],
             hashlib.sha256((REPO_ROOT / "lmn").read_bytes()).hexdigest(),
         )
-        for sub_name, glob_pats in (("packages", ("*.json",)), ("templates", ("*.json",)), ("plugins", ("*.py", "*.json"))):
+        for sub_name, glob_pats in (
+            ("lmn_tool", ("*.py",)),
+            ("packages", ("*.json",)),
+            ("templates", ("*.json",)),
+            ("plugins", ("*.py", "*.json")),
+        ):
             for glob_pat in glob_pats:
                 for item in (REPO_ROOT / sub_name).rglob(glob_pat):
+                    if "__pycache__" in item.parts:
+                        continue
                     rel = str(item.relative_to(REPO_ROOT)).replace(os.sep, "/")
                     self.assertIn(rel, manifest["files"])
                     self.assertEqual(
@@ -195,8 +202,8 @@ class LmnCliTests(unittest.TestCase):
         self.assertIn("SHA256", out_hash)
 
     def test_update_helpers(self) -> None:
-        self.assertEqual(version_tuple("2.2.0"), (2, 2, 0))
-        self.assertEqual(read_embedded_version('VERSION = "2.2.0"\n'), "2.2.0")
+        self.assertEqual(version_tuple("2.3.0"), (2, 3, 0))
+        self.assertEqual(read_embedded_version('VERSION = "2.3.0"\n'), "2.3.0")
         with self.assertRaises(ValueError):
             read_embedded_version("print('no version')")
 
