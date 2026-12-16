@@ -21,6 +21,10 @@ PRESET_WORKSPACES: dict[str, dict[str, object]] = {
         "description": "Modern web frontend & Node.js development stack",
         "tools": ["node", "npm", "vite", "git"],
     },
+    "ai-dev": {
+        "description": "AI, scripting & API automation workspace",
+        "tools": ["python", "node", "git", "curl"],
+    },
     "python-dev": {
         "description": "Python scripting, CLI, and API development stack",
         "tools": ["python", "git", "curl"],
@@ -31,22 +35,38 @@ PRESET_WORKSPACES: dict[str, dict[str, object]] = {
     },
 }
 
+WORKSPACE_ALIASES: dict[str, str] = {
+    "mobile": "mobile-dev",
+    "android": "mobile-dev",
+    "web": "web-dev",
+    "ai": "ai-dev",
+    "python": "python-dev",
+    "systems": "systems-dev",
+}
+
+
+def _resolve_workspace_name(name: str) -> str:
+    lower = name.strip().lower()
+    return WORKSPACE_ALIASES.get(lower, name.strip())
+
 
 def _workspace_file(name: str) -> Path:
     return WORKSPACES_DIR / f"{name}.json"
 
 
 def _load_workspace(name: str) -> dict[str, object] | None:
-    path = _workspace_file(name)
-    if path.is_file():
-        try:
-            data = json.loads(path.read_text(encoding="utf-8"))
-            if isinstance(data, dict):
-                return data
-        except (OSError, json.JSONDecodeError):
-            return None
-    if name in PRESET_WORKSPACES:
-        return {"name": name, **PRESET_WORKSPACES[name]}
+    resolved = _resolve_workspace_name(name)
+    for candidate in (name, resolved):
+        path = _workspace_file(candidate)
+        if path.is_file():
+            try:
+                data = json.loads(path.read_text(encoding="utf-8"))
+                if isinstance(data, dict):
+                    return data
+            except (OSError, json.JSONDecodeError):
+                return None
+    if resolved in PRESET_WORKSPACES:
+        return {"name": resolved, **PRESET_WORKSPACES[resolved]}
     return None
 
 
@@ -77,16 +97,18 @@ def cmd_workspace(args: argparse.Namespace) -> int:
         if not name or not safe_project_name(name):
             error("Usage: lmn workspace create <name> [--tools t1,t2,...]")
             return 2
+        resolved_name = _resolve_workspace_name(name)
         tools_arg = getattr(args, "tools", None)
         if tools_arg:
             tools = [t.strip() for t in str(tools_arg).split(",") if t.strip()]
-            desc = f"Custom workspace ({name})"
-        elif name in PRESET_WORKSPACES:
-            tools = list(PRESET_WORKSPACES[name]["tools"])  # type: ignore[arg-type]
-            desc = str(PRESET_WORKSPACES[name]["description"])
+            desc = f"Custom workspace ({resolved_name})"
+        elif resolved_name in PRESET_WORKSPACES:
+            tools = list(PRESET_WORKSPACES[resolved_name]["tools"])  # type: ignore[arg-type]
+            desc = str(PRESET_WORKSPACES[resolved_name]["description"])
         else:
             tools = ["git", "python", "node"]
-            desc = f"Developer workspace ({name})"
+            desc = f"Developer workspace ({resolved_name})"
+        name = resolved_name
 
         WORKSPACES_DIR.mkdir(parents=True, exist_ok=True)
         dest = _workspace_file(name)
@@ -128,7 +150,7 @@ def cmd_workspace(args: argparse.Namespace) -> int:
         return 0
 
     if action == "check":
-        target_name = name or "mobile-dev"
+        target_name = _resolve_workspace_name(name or "mobile-dev")
         spec = _load_workspace(target_name)
         if not spec:
             error(f"Workspace '{target_name}' not found. Run 'lmn workspace list'.")

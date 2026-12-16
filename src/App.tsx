@@ -64,6 +64,10 @@ interface CommandMeta {
     | 'all-update-confirm'
     | 'history-undo-confirm'
     | 'backup-restore-confirm'
+    | 'fix-confirm'
+    | 'deploy-confirm'
+    | 'profile-install-confirm'
+    | 'import-confirm'
     | 'wizard';
   promptLabel?: string;
   options?: string[];
@@ -403,7 +407,11 @@ export function App() {
       if (
         prompt.type === 'all-update-confirm' ||
         prompt.type === 'history-undo-confirm' ||
-        prompt.type === 'backup-restore-confirm'
+        prompt.type === 'backup-restore-confirm' ||
+        prompt.type === 'fix-confirm' ||
+        prompt.type === 'deploy-confirm' ||
+        prompt.type === 'profile-install-confirm' ||
+        prompt.type === 'import-confirm'
       ) {
         const lower = answer.toLowerCase();
         if (lower === 'y' || lower === 'yes' || lower === '1') {
@@ -869,7 +877,11 @@ export function App() {
                       pendingPrompt.type === 'all-update-confirm' ||
                       pendingPrompt.type === 'clean-smart-confirm' ||
                       pendingPrompt.type === 'history-undo-confirm' ||
-                      pendingPrompt.type === 'backup-restore-confirm'
+                      pendingPrompt.type === 'backup-restore-confirm' ||
+                      pendingPrompt.type === 'fix-confirm' ||
+                      pendingPrompt.type === 'deploy-confirm' ||
+                      pendingPrompt.type === 'profile-install-confirm' ||
+                      pendingPrompt.type === 'import-confirm'
                     ) {
                       const base = pendingPrompt.baseCommand;
                       const ptype = pendingPrompt.type;

@@ -70,7 +70,7 @@ def _bootstrap_package() -> Path:
     for rel_path, expected_sha in files.items():
         rel_str = str(rel_path)
         is_mod = rel_str.startswith("lmn_tool/") and rel_str.endswith(".py")
-        is_plugin = rel_str.startswith("plugins/") and rel_str.endswith(".py")
+        is_plugin = rel_str.startswith("plugins/") and (rel_str.endswith(".py") or rel_str.endswith(".json"))
         is_pkg = rel_str.startswith("packages/") and rel_str.endswith(".json")
         is_tpl = rel_str.startswith("templates/") and rel_str.endswith(".json")
         if not (is_mod or is_plugin or is_pkg or is_tpl):
@@ -81,7 +81,7 @@ def _bootstrap_package() -> Path:
         payload = _fetch_raw(rel_str)
         if hashlib.sha256(payload).hexdigest() != sha_str:
             raise ValueError(f"SHA-256 verification failed for {rel_str}")
-        if is_mod or is_plugin:
+        if rel_str.endswith(".py"):
             compile(payload.decode("utf-8"), rel_str, "exec")
         else:
             json.loads(payload.decode("utf-8"))

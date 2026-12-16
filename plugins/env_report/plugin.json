@@ -1,0 +1,22 @@
+{
+  "metadata": {
+    "name": "env-report",
+    "author": "Lmn Tool Core Team",
+    "category": "diagnostics",
+    "entrypoint": "main.py"
+  },
+  "version": "1.0.0",
+  "description": "Summarize local OS, Python runtime, and workspace stats safely.",
+  "commands": [
+    {
+      "name": "env-report",
+      "description": "Print structured local environment summary",
+      "usage": "env-report [--json]",
+      "handler": "run"
+    }
+  ],
+  "permissions": [
+    "read_files",
+    "system_info"
+  ]
+}

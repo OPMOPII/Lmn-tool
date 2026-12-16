@@ -1,6 +1,17 @@
 # Lmn Tool
 
-**Lmn Tool Smart Developer Environment Manager** — a modular, extensible command-line developer environment manager & toolbox for **Termux** and **Linux**, built with Python's standard library (zero external runtime dependencies).
+**Lmn Tool Smart Developer Environment & Extensible AI Platform** — a modular command-line developer environment manager, plugin platform, isolated execution sandbox, and MCP server for **Termux** and **Linux**, built cleanly with Python's standard library (zero external runtime dependencies).
+
+## Key Platform Capabilities
+
+- **Modular Core & DI Entrypoint (`lmn_tool/core/`, `lmn_tool/main.py`)**: Typed configuration (`LmnConfig`), structured logging + JSONL audit trail (`logger.py`), and `SecurityPolicy` enforcing permission checks, command allowlists, and secret redaction.
+- **Lmn Install Manager (`lmn install`)**: Check, inspect (`lmn install info <pkg>`), install, update, and remove 19+ developer tools (`flutter`, `python`, `node`, `java`, `kotlin`, `go`, `rust`, `android-tools`, `gradle`, etc.) from `packages/*.json`.
+- **Plugin Architecture (`lmn plugin`)**: Automatic startup discovery of both folder-based (`plugins/<name>/plugin.json`) and single-file (`plugins/*.py`) plugins with declared `metadata`, `version`, `description`, `commands`, and AST-validated `permissions`.
+- **Independent MCP Server (`lmn mcp`)**: JSON-RPC 2.0 Model Context Protocol server exposing Lmn diagnostics, project analysis, security scanning, plugin execution, and sandboxes over `--stdio` or local HTTP (`start|stop|restart|status|tools`). Easily disabled via `lmn config set mcp_enabled false`.
+- **Secure Execution Sandbox (`lmn sandbox python|node`)**: Executes untrusted Python or Node.js code inside an isolated temporary directory with host secrets stripped, strict timeouts, CPU/file caps, and structured JSON/text results.
+- **Enhanced Diagnostics (`lmn doctor`)**: Inspects Python, Git, Node, Java, Kotlin, Flutter, Android SDK (`ANDROID_HOME`, `adb`, `sdkmanager`), masked environment variables, storage, permissions, internet connectivity, packages, plugins, and MCP status (`--json` supported).
+- **Extended Updates (`lmn update`)**: Supports `lmn update core`, `lmn update plugins`, `lmn update all`, and `lmn all update` with SHA-256 verification and automatic ZIP backups.
+- **100% Backward Compatible**: Preserves every v1.x and v2.x command (`new`, `analyze`, `detect`, `fix`, `deploy`, `workspace`, `profile`, `export`, `import`, `security scan`, `history`, `backup`, `notes`, `tree`, `hash`, etc.).
 
 ## Quick Install (Termux & Linux)
 
@@ -9,108 +20,30 @@ pkg install python git   # On Termux (or apt install python3 git on Debian/Ubunt
 curl -fsSL https://raw.githubusercontent.com/OPMOPII/Lmn-tool/main/install.sh | bash
 ```
 
-Manual install:
+## Quick Start Examples
 
 ```bash
-git clone https://github.com/OPMOPII/Lmn-tool.git ~/.local/share/lmn-tool
-mkdir -p ~/bin
-ln -sf ~/.local/share/lmn-tool/lmn ~/bin/lmn
-chmod +x ~/.local/share/lmn-tool/lmn
+lmn help                        # Mobile-friendly grouped command guide
+lmn doctor                      # Full system, SDK, storage & network check
+lmn doctor --json               # Machine-readable environment report
+lmn install flutter             # Interactive install/update with version check
+lmn sandbox python -c "print(6*7)" # Run isolated Python code
+lmn sandbox node -c "console.log(process.version)"
+lmn mcp tools                   # List MCP tools exposed by Lmn Tool
+lmn mcp start --stdio           # Run MCP server over stdio JSON-RPC
+lmn plugin list                 # List auto-discovered folder & file plugins
+lmn env-report                  # Run command auto-registered by plugins/env_report
+lmn update core                 # Verify & update Lmn Tool core from GitHub
+lmn update plugins              # Verify & update plugins from GitHub
 ```
 
-## Lmn Install Manager
+## Documentation
 
-Manage languages, SDKs, and developer tools cleanly from `packages/*.json` definitions:
-
-- `lmn install --help` — Browse all categorized packages (`Languages`, `Mobile Development`, `Web Development`, `Tools`, `System`)
-- `lmn install info <package>` — Show description, approximate disk size (`size_hint`), requirements, installed version, and latest upstream version
-- `lmn install <package>` — Check if installed, compare remote updates, or show `"Required for"` + `[y] Yes / [n] No / [i] Information` before installing
-- `lmn installed` — View installed vs. missing tools and detected versions
-- `lmn remove <package>` — Uninstall safely after explicit `[y/n]` confirmation
-
-Supported `packages/*.json` definitions include:
-- **Languages**: `python`, `node`, `java`, `kotlin`, `go`, `rust`
-- **Mobile Development**: `flutter`, `android-tools`, `gradle`
-- **Web Development**: `npm`, `yarn`, `vite`
-- **Tools**: `git`, `github-cli`, `cmake`, `make`
-- **System**: `curl`, `wget`, `unzip`
-
-## Command Groups & Smart Environment Features (v2.2.0)
-
-Run `lmn help` for all groups, or `lmn help <section>`:
-
-- **Core (`core`)**: `help [section]`, `version`, `status [--check]`, `update [--check]`, `all update [-y]`, `doctor`, `config [show|get|set|reset]`, `history [undo]`, `self-test`
-- **Project (`project`)**: `new [name] [--template T]`, `template list`, `project doctor [target]`, `open <name>`, `list [path]` (`projects`), `rename <old> <new>`, `delete <name>`, `search <query>`
-- **Workspace (`workspace`)**: `workspace list`, `workspace create <name>`, `workspace check [name]` (`mobile-dev`, `web-dev`, `python-dev`, `systems-dev`)
-- **Install Manager (`install`)**: `install <package>`, `install info <package>`, `install --help`, `installed`, `remove <package>`
-- **Development (`development`)**:
-  - **Android (`android`)**: `build [task]`, `apk [path]`, `sign <apk>`, `gradle [args...]`, `adb [args...]`
-  - **Flutter (`flutter`)**: `flutter doctor`, `flutter devices`, `flutter build`, `flutter run`, `flutter clean`
-  - **Web (`web`)**: `web serve [dir] [-p port]`, `web dev`, `web build`
-  - **AI (`ai`)**: `ask <prompt>`, `explain <file|text>`, `review <file>`, `fix <file|error>`, `commit [--apply]` *(requires `GEMINI_API_KEY`)*
-- **Plugins & Security**: `plugin list|install|run|remove`, `security scan [path]`
-- **GitHub (`github`)**: `clone <repo>`, `github status`, `pull`, `push`, `sync`, `release <tag>`
-- **System (`system`)**: `info`, `cpu`, `ram` (`memory`), `storage [path]`, `battery`, `network`
-- **Maintenance & Utilities (`utils`)**: `find <name>`, `backup <path>`, `backup auto`, `backup restore [zip]`, `clean [-y]`, `clean smart [-y]`, `create`, `git`, `notes`, `timer`, `random`, `size`, `tree`, `hash`, `date`
-
-## Templates & Workspaces
-
-Create projects quickly from built-in `templates/*.json`:
-
-```bash
-lmn template list
-lmn new MyApp --template android-compose
-lmn new MyCli --template python-cli
-lmn project doctor MyCli
-```
-
-Prepare complete stacks with workspaces:
-
-```bash
-lmn workspace list
-lmn workspace create mobile-dev
-lmn workspace check mobile-dev
-```
-
-## Self-Updating & Maintenance
-
-- `lmn update`: Reads `version.json` from `OPMOPII/Lmn-tool` (`main`), verifies SHA-256 hashes, Python syntax, and JSON files, creates a ZIP backup in `~/LmnBackups/`, and atomically updates `lmn`, `lmn_tool/`, `packages/`, `templates/`, and `plugins/`.
-- `lmn all update`: Checks both Lmn Tool and installed tools in `packages/*.json`, summarizes pending updates, and prompts `Continue? [y/n]` before applying.
-- `lmn history` / `lmn history undo`: Tracks actions and safely reverses reversible changes after confirmation.
-- `lmn security scan [path]`: Detects exposed API keys/secrets (masked), unignored `.env`/keystore/PEM files, and world-writable files.
-
-## Project Structure
-
-```text
-lmn                     # Executable CLI entrypoint + v1.x/v2.x bootstrapper
-lmn_tool/
-  __init__.py           # Version & repository constants
-  cli.py                # Grouped & backwards-compatible command router
-  core.py               # help, version, update, all update, doctor, config, self-test
-  installer.py          # JSON-driven Lmn Install Manager + info command
-  dev.py                # Flutter & Web workflow commands
-  project.py            # Interactive `new` wizard, templates, & project doctor
-  workspace.py          # Developer workspace presets & readiness checks
-  ops.py                # status, find, backup auto/restore, clean smart
-  history.py            # Action history log & safe undo
-  plugins.py            # Plugin discovery, install, run, remove
-  security.py           # Local secret & permission security scanner
-  github.py             # Git & GitHub workflow commands
-  android.py            # Gradle, APK, signing, and ADB helpers
-  ai.py                 # Gemini-powered terminal assistant commands
-  package.py            # Termux pkg / apt / pip / npm wrapper
-  system.py             # CPU, RAM, storage, battery, network diagnostics
-  legacy.py             # Preserved v1.x utilities (notes, backup, tree, hash, ...)
-  utils.py              # Shared paths, colors, config, and prompt helpers
-packages/               # Extensible per-tool JSON definitions (*.json)
-templates/              # Reusable project templates (*.json)
-plugins/                # Built-in Lmn plugins (*.py)
-tests/test_lmn.py       # Unit test suite
-install.sh              # One-line Termux/Linux installer
-version.json            # Multi-file SHA-256 update manifest
-```
+- [Architecture Overview](docs/ARCHITECTURE.md)
+- [Developer Guide](docs/DEVELOPER_GUIDE.md)
+- [Plugin Development Guide](docs/PLUGIN_GUIDE.md)
+- [MCP Server Guide](docs/MCP_GUIDE.md)
 
 ## Web Terminal Workbench (AI Studio Preview)
 
-This repository also includes an interactive Node.js + React web terminal (`server.ts`, `src/`) mirroring the CLI commands, Lmn Install Manager, interactive `lmn new` wizard, and server-side Gemini AI integration (`npm run dev` on port `3000`).
-
+This repository also includes an interactive Node.js + React web terminal (`server.ts`, `src/`) mirroring Lmn Tool's CLI, Install Manager, interactive `lmn new` wizard, Sandbox, MCP tools, and Gemini-powered engineering assistant (`npm run dev` on port `3000`).

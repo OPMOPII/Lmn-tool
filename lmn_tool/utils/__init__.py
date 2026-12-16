@@ -18,6 +18,7 @@ DATA_DIR = HOME / ".local" / "share" / "lmn-tool"
 CONFIG_DIR = HOME / ".config" / "lmn-tool"
 CONFIG_FILE = CONFIG_DIR / "config.json"
 CACHE_DIR = HOME / ".cache" / "lmn-tool"
+LOGS_DIR = DATA_DIR / "logs"
 NOTES_FILE = DATA_DIR / "notes.txt"
 PROJECTS_DIR = HOME / "Projects"
 BACKUPS_DIR = HOME / "LmnBackups"
@@ -28,6 +29,13 @@ DEFAULT_CONFIG: dict[str, Any] = {
     "ai_model": "gemini-4-hydrogen",
     "package_prefix": "com.lmn",
     "color": True,
+    "mcp_enabled": True,
+    "mcp_host": "127.0.0.1",
+    "mcp_port": 8765,
+    "sandbox_timeout": 10,
+    "sandbox_allow_network": False,
+    "strict_plugin_permissions": True,
+    "allowed_dangerous_commands": [],
 }
 
 _USE_COLOR = sys.stdout.isatty() and "NO_COLOR" not in os.environ

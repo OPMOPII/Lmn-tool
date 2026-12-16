@@ -67,6 +67,10 @@ export interface CommandResult {
       | 'all-update-confirm'
       | 'history-undo-confirm'
       | 'backup-restore-confirm'
+      | 'fix-confirm'
+      | 'deploy-confirm'
+      | 'profile-install-confirm'
+      | 'import-confirm'
       | 'wizard';
     promptLabel?: string;
     options?: string[];
@@ -265,12 +269,34 @@ const HELP_SECTIONS: Record<string, HelpSection> = {
       ['help [section]', 'Show grouped commands or filter by section'],
       ['version', 'Show Lmn Tool version and build info'],
       ['status [--check]', 'Show environment status summary'],
-      ['update [--check]', 'Check and verify updates from GitHub'],
+      ['upgrade check', 'Check Lmn & tool updates safely'],
+      ['update [core|plugins|all]', 'Update Lmn core and/or plugins'],
       ['all update [-y]', 'Update Lmn Tool and all installed dev tools'],
-      ['doctor', 'Full check: tools, storage & permissions'],
+      ['doctor [--json]', 'Full check: SDKs, env, storage & net'],
+      ['export [file]', 'Export tools & settings to ZIP'],
+      ['import <zip>', 'Restore settings & tools from ZIP'],
       ['config [show|get|set|reset]', 'Inspect or update configuration'],
       ['history [undo]', 'Show action history or undo the last change'],
       ['self-test', 'Run built-in verification & smoke tests'],
+    ],
+  },
+  sandbox: {
+    label: 'Sandbox',
+    commands: [
+      ['sandbox python -c CODE', 'Run isolated Python code safely'],
+      ['sandbox node -c CODE', 'Run isolated Node.js code safely'],
+      ['sandbox python <file>', 'Execute Python script in sandbox'],
+      ['sandbox node <file>', 'Execute Node script in sandbox'],
+    ],
+  },
+  mcp: {
+    label: 'MCP Server',
+    commands: [
+      ['mcp start [--stdio]', 'Start MCP server (HTTP or stdio)'],
+      ['mcp stop', 'Stop background MCP server'],
+      ['mcp restart', 'Restart background MCP server'],
+      ['mcp status [--json]', 'Show MCP daemon state and endpoint'],
+      ['mcp tools [--json]', 'List all registered MCP tools'],
     ],
   },
   project: {
@@ -278,6 +304,10 @@ const HELP_SECTIONS: Record<string, HelpSection> = {
     commands: [
       ['new [name] [--template T]', 'Smart interactive project & template wizard'],
       ['template list', 'List reusable project templates'],
+      ['analyze [path]', 'Detect project type, SDKs & gaps'],
+      ['detect [path]', 'Detect stack & missing dependencies'],
+      ['fix [path] [-y]', 'Smart auto-fix or AI error fix'],
+      ['deploy [path] [-y]', 'Build & package APK, web or release'],
       ['project doctor [target]', 'Inspect project dependencies, Git & files'],
       ['open <name>', 'Show project path and files'],
       ['list [path]', 'List projects in ~/Projects (alias: projects)'],
@@ -292,6 +322,7 @@ const HELP_SECTIONS: Record<string, HelpSection> = {
       ['workspace list', 'List workspace presets & saved stacks'],
       ['workspace create <name>', 'Create a developer stack preset'],
       ['workspace check [name]', 'Check readiness of workspace tools'],
+      ['profile [name]', 'Inspect or apply a developer profile'],
     ],
   },
   install: {
@@ -356,6 +387,7 @@ const HELP_SECTIONS: Record<string, HelpSection> = {
     label: 'Plugins',
     commands: [
       ['plugin list', 'List built-in and user plugins'],
+      ['plugin info <name>', 'Inspect plugin metadata & permissions'],
       ['plugin run <name> [args]', 'Run an installed plugin'],
     ],
   },
@@ -408,12 +440,19 @@ const HELP_SECTIONS: Record<string, HelpSection> = {
 const SECTION_ALIASES: Record<string, string> = {
   core: 'core',
   basics: 'core',
+  upgrade: 'core',
+  sandbox: 'sandbox',
+  mcp: 'mcp',
   project: 'project',
   projects: 'project',
   template: 'project',
   templates: 'project',
+  analyze: 'project',
+  deploy: 'project',
   workspace: 'workspace',
   workspaces: 'workspace',
+  profile: 'workspace',
+  profiles: 'workspace',
   install: 'install',
   installer: 'install',
   github: 'github',
@@ -2808,7 +2847,49 @@ function compareVersions(a: number[], b: number[]): number {
   return 0;
 }
 
+async function runPythonLmn(cliArgs: string[], timeoutMs = 15_000): Promise<{ stdout: string; stderr: string; exitCode: number }> {
+  const pythonBin = await whichExecutable('python3');
+  const lmnEntry = path.join(process.cwd(), 'lmn');
+  if (!pythonBin || !fs.existsSync(lmnEntry)) {
+    return {
+      stdout: '',
+      stderr: errLine('Python 3 CLI entrypoint not found in workspace.'),
+      exitCode: 1,
+    };
+  }
+  try {
+    const { stdout, stderr } = await execFileAsync(pythonBin, [lmnEntry, ...cliArgs], {
+      cwd: process.cwd(),
+      timeout: timeoutMs,
+      maxBuffer: 1024 * 1024,
+      env: { ...process.env, HOME: LMN_HOME },
+    });
+    return { stdout: stdout.trimEnd(), stderr: stderr.trimEnd(), exitCode: 0 };
+  } catch (exc: unknown) {
+    const e = exc as { stdout?: string; stderr?: string; code?: number; message?: string };
+    return {
+      stdout: String(e.stdout ?? '').trimEnd(),
+      stderr: String(e.stderr ?? e.message ?? 'Command failed').trimEnd(),
+      exitCode: typeof e.code === 'number' ? e.code : 1,
+    };
+  }
+}
+
+async function cmdSandbox(args: string[]): Promise<{ stdout: string; stderr: string; exitCode: number }> {
+  if (args.length === 0) return showHelp('sandbox');
+  return runPythonLmn(['sandbox', ...args], 30_000);
+}
+
+async function cmdMcp(args: string[]): Promise<{ stdout: string; stderr: string; exitCode: number }> {
+  if (args.length > 0 && args[0]?.toLowerCase() === 'help') return showHelp('mcp');
+  return runPythonLmn(['mcp', ...args], 15_000);
+}
+
 async function cmdUpdate(args: string[]): Promise<{ stdout: string; stderr: string; exitCode: number }> {
+  const scope = args[0] && !args[0].startsWith('-') ? args[0].toLowerCase() : 'core';
+  if (scope === 'plugins' || scope === 'all') {
+    return runPythonLmn(['update', ...args], 30_000);
+  }
   const checkOnly = args.includes('--check');
   const lines = [
     title('Lmn Tool updater'),
@@ -2957,12 +3038,35 @@ async function cmdStatus(args: string[]): Promise<{ stdout: string; stderr: stri
   } catch {
     // ignore
   }
+  const coreMissing = ['python', 'git', 'node'].filter((pkg, idx) => {
+    void idx;
+    const i = specs.findIndex((s) => s.name === pkg);
+    return i !== -1 && !statuses[i].installed;
+  }).length;
+  let issues = coreMissing;
+  const lmnEntry = path.join(process.cwd(), 'lmn');
+  if (fs.existsSync(lmnEntry)) {
+    try {
+      fs.accessSync(lmnEntry, fs.constants.X_OK);
+    } catch {
+      issues += 1;
+    }
+  }
+  try {
+    const st = fs.statfsSync(LMN_HOME);
+    const freeBytes = Number(st.bavail) * Number(st.bsize);
+    if (freeBytes < 200 * 1024 * 1024) issues += 1;
+  } catch {
+    // ignore
+  }
+
   const lines = [
     title('Lmn Status'),
     `Lmn      : ${VERSION}`,
     `Tools    : ${installedCount}/${specs.length} installed`,
     `Projects : ${projectCount}`,
     `Storage  : ${freeStr} free`,
+    `Issues   : ${issues === 0 ? paint('0 detected ✓', '32;1') : paint(`${issues} detected (run 'lmn doctor')`, '33;1')}`,
   ];
   if (args.includes('--check')) {
     let updates = 0;
@@ -2975,7 +3079,7 @@ async function cmdStatus(args: string[]): Promise<{ stdout: string; stderr: stri
     );
     lines.push(`Updates  : ${updates} available`);
   } else {
-    lines.push("Updates  : Run 'lmn all update' to check for updates");
+    lines.push("Updates  : Run 'lmn all update' or 'lmn upgrade check'");
   }
   const gitBin = await whichExecutable('git');
   if (gitBin && fs.existsSync(path.join(process.cwd(), '.git'))) {
@@ -3058,6 +3162,12 @@ async function cmdAllUpdate(
     if (updRes.stdout) lines.push(updRes.stdout);
     if (updRes.stderr) lines.push(updRes.stderr);
     if (updRes.exitCode !== 0) exitCode = updRes.exitCode;
+  } else if (outdated.length > 0) {
+    const snap = cmdBackupAuto();
+    if (snap.meta?.backupFile) {
+      lines.push(`Pre-update backup : ~/LmnBackups/${snap.meta.backupFile}`);
+      recordHistoryEvent('all_update_backup', `Pre-update snapshot before updating ${outdated.length} tool(s)`);
+    }
   }
 
   const platformKey = isTermuxEnv() ? 'termux' : 'linux';
@@ -3168,12 +3278,23 @@ const WORKSPACE_PRESETS: Record<string, { description: string; tools: string[] }
   'mobile-dev': { description: 'Mobile & Android / Flutter development stack', tools: ['flutter', 'java', 'android-tools', 'git', 'gradle'] },
   'web-dev': { description: 'Modern web frontend & Node.js development stack', tools: ['node', 'npm', 'vite', 'git'] },
   'python-dev': { description: 'Python scripting, CLI, and API development stack', tools: ['python', 'git', 'curl'] },
+  'ai-dev': { description: 'AI, automation & Python/Node scripting stack', tools: ['python', 'node', 'git', 'curl'] },
   'systems-dev': { description: 'Go, Rust, and native C/C++ build toolchain', tools: ['go', 'rust', 'cmake', 'make', 'git'] },
+};
+
+const WORKSPACE_ALIASES: Record<string, string> = {
+  mobile: 'mobile-dev',
+  android: 'mobile-dev',
+  web: 'web-dev',
+  ai: 'ai-dev',
+  python: 'python-dev',
+  systems: 'systems-dev',
 };
 
 async function cmdWorkspace(args: string[]): Promise<{ stdout: string; stderr: string; exitCode: number }> {
   const action = (args[0] ?? 'list').toLowerCase();
-  const name = args[1];
+  const rawName = args[1];
+  const name = rawName ? WORKSPACE_ALIASES[rawName.toLowerCase()] ?? rawName : undefined;
   if (action === 'list') {
     const lines = [title('Developer Workspaces'), `\n${paint('Built-in Presets:', '36;1')}`];
     for (const [pname, spec] of Object.entries(WORKSPACE_PRESETS)) {
@@ -3186,6 +3307,7 @@ async function cmdWorkspace(args: string[]): Promise<{ stdout: string; stderr: s
         for (const f of saved) lines.push(`  ${paint(f.replace(/\.json$/, '').padEnd(14, ' '), '36;1')} saved`);
       }
     }
+    lines.push('\nShortcuts: mobile, web, ai, python, systems');
     return { stdout: lines.join('\n'), stderr: '', exitCode: 0 };
   }
   const registry = loadPackageSpecs();
@@ -3245,22 +3367,29 @@ function cmdFind(args: string[]): { stdout: string; stderr: string; exitCode: nu
   const q = query.toLowerCase();
   const lines = [title(`Find results for '${query}'`)];
   const projs: string[] = [];
-  const apks: string[] = [];
-  const files: string[] = [];
+  const apks: Array<{ path: string; size: string }> = [];
+  const files: Array<{ path: string; size: string }> = [];
   if (fs.existsSync(PROJECTS_DIR)) {
     for (const e of fs.readdirSync(PROJECTS_DIR)) {
       if (e.toLowerCase().includes(q)) projs.push(e);
     }
   }
+  const seen = new Set<string>();
   const walk = (dir: string, depth: number) => {
     if (depth > 4) return;
     for (const item of fs.readdirSync(dir, { withFileTypes: true })) {
       if (item.name === '.git' || item.name === 'node_modules' || item.name === '.venv') continue;
       const full = path.join(dir, item.name);
+      if (seen.has(full)) continue;
       if (item.isDirectory()) walk(full, depth + 1);
       else if (item.isFile()) {
-        if (item.name.endsWith('.apk') && (item.name.toLowerCase().includes(q) || q === 'apk')) apks.push(formatDisplayPath(full));
-        else if (item.name.toLowerCase().includes(q) && files.length < 20) files.push(formatDisplayPath(full));
+        seen.add(full);
+        const sizeStr = humanBytes(fs.statSync(full).size);
+        if (item.name.endsWith('.apk') && (item.name.toLowerCase().includes(q) || q === 'apk')) {
+          apks.push({ path: formatDisplayPath(full), size: sizeStr });
+        } else if (item.name.toLowerCase().includes(q) && files.length < 20) {
+          files.push({ path: formatDisplayPath(full), size: sizeStr });
+        }
       }
     }
   };
@@ -3268,8 +3397,8 @@ function cmdFind(args: string[]): { stdout: string; stderr: string; exitCode: nu
   if (fs.existsSync(PROJECTS_DIR)) walk(PROJECTS_DIR, 0);
   const pkgs = Object.keys(loadPackageSpecs()).filter((p) => p.includes(q));
   if (projs.length) lines.push(`\n${paint('Projects:', '36;1')}`, ...projs.map((p) => `  [DIR]  ${p} (~/Projects/${p})`));
-  if (apks.length) lines.push(`\n${paint('APK Files:', '36;1')}`, ...apks.map((a) => `  [APK]  ${a}`));
-  if (files.length) lines.push(`\n${paint('Files:', '36;1')}`, ...files.map((f) => `  [FILE] ${f}`));
+  if (apks.length) lines.push(`\n${paint('APK Files:', '36;1')}`, ...apks.map((a) => `  [APK]  ${a.path} (${a.size})`));
+  if (files.length) lines.push(`\n${paint('Files:', '36;1')}`, ...files.map((f) => `  [FILE] ${f.path} (${f.size})`));
   if (pkgs.length) lines.push(`\n${paint('Installable Packages:', '36;1')}`, ...pkgs.map((p) => `  [PKG]  ${p} (lmn install ${p})`));
   if (!projs.length && !apks.length && !files.length && !pkgs.length) lines.push('No matches found.');
   return { stdout: lines.join('\n'), stderr: '', exitCode: 0 };
@@ -3315,36 +3444,8 @@ function cmdHistory(args: string[]): { stdout: string; stderr: string; exitCode:
   return { stdout: lines.join('\n'), stderr: '', exitCode: 0 };
 }
 
-function cmdPlugin(args: string[]): { stdout: string; stderr: string; exitCode: number } {
-  const action = (args[0] ?? 'list').toLowerCase();
-  const pluginsDir = path.join(process.cwd(), 'plugins');
-  const discovered: Array<{ name: string; version: string; description: string }> = [];
-  if (fs.existsSync(pluginsDir)) {
-    for (const f of fs.readdirSync(pluginsDir).sort()) {
-      if (!f.endsWith('.py') || f.startsWith('_')) continue;
-      const content = fs.readFileSync(path.join(pluginsDir, f), 'utf-8');
-      const name = content.match(/PLUGIN_NAME\s*=\s*["']([^"']+)["']/)?.[1] ?? f.replace(/\.py$/, '');
-      const ver = content.match(/PLUGIN_VERSION\s*=\s*["']([^"']+)["']/)?.[1] ?? '1.0.0';
-      const desc = content.match(/PLUGIN_DESCRIPTION\s*=\s*["']([^"']+)["']/)?.[1] ?? 'Lmn plugin';
-      discovered.push({ name, version: ver, description: desc });
-    }
-  }
-  if (action === 'list') {
-    const lines = [title('Lmn Plugins')];
-    for (const p of discovered) lines.push(`  ${paint(p.name.padEnd(16, ' '), '32;1')} v${p.version} (built-in) — ${p.description}`);
-    lines.push('\nRun on Termux/Linux with: lmn plugin run <name> [args...]');
-    return { stdout: lines.join('\n'), stderr: '', exitCode: 0 };
-  }
-  if (action === 'run') {
-    const target = args[1];
-    if (!target) return { stdout: '', stderr: errLine('Usage: lmn plugin run <name> [args...]'), exitCode: 2 };
-    if (target === 'hello') {
-      const who = args[2] ?? 'Developer';
-      return { stdout: ok(`Hello, ${who}! Lmn Tool v${VERSION} plugin system is active.`), stderr: '', exitCode: 0 };
-    }
-    return { stdout: warn(`Run 'lmn plugin run ${target}' in Termux/Linux CLI to execute Python plugin code directly.`), stderr: '', exitCode: 0 };
-  }
-  return { stdout: warn("Run 'lmn plugin install|remove' in Termux/Linux CLI."), stderr: '', exitCode: 0 };
+async function cmdPlugin(args: string[]): Promise<{ stdout: string; stderr: string; exitCode: number }> {
+  return runPythonLmn(['plugin', ...args], 15_000);
 }
 
 function cmdSecurity(args: string[]): { stdout: string; stderr: string; exitCode: number } {
@@ -3459,6 +3560,22 @@ function cmdCleanSmart(args: string[]): { stdout: string; stderr: string; exitCo
   const autoYes = args.includes('-y') || args.includes('--yes');
   const targets: Array<{ label: string; targetPath: string }> = [];
   if (fs.existsSync(CACHE_DIR)) targets.push({ label: 'Lmn cache', targetPath: CACHE_DIR });
+  for (const [label, cpath] of [
+    ['Gradle cache', path.join(LMN_HOME, '.gradle', 'caches')],
+    ['npm cache', path.join(LMN_HOME, '.npm', '_cacache')],
+    ['pip cache', path.join(LMN_HOME, '.cache', 'pip')],
+  ] as const) {
+    if (fs.existsSync(cpath)) targets.push({ label, targetPath: cpath });
+  }
+  if (fs.existsSync(PROJECTS_DIR)) {
+    for (const proj of fs.readdirSync(PROJECTS_DIR, { withFileTypes: true })) {
+      if (!proj.isDirectory()) continue;
+      for (const art of ['__pycache__', '.pytest_cache', '.dart_tool', 'dist', 'build', '.gradle']) {
+        const candidate = path.join(PROJECTS_DIR, proj.name, art);
+        if (fs.existsSync(candidate)) targets.push({ label: `Build artifact (${art})`, targetPath: candidate });
+      }
+    }
+  }
   if (fs.existsSync(BACKUPS_DIR)) {
     const oldZips = fs.readdirSync(BACKUPS_DIR).filter((f) => f.endsWith('.zip')).sort().reverse().slice(5);
     for (const z of oldZips) targets.push({ label: 'Old backup', targetPath: path.join(BACKUPS_DIR, z) });
@@ -3474,6 +3591,632 @@ function cmdCleanSmart(args: string[]): { stdout: string; stderr: string; exitCo
   }
   for (const t of targets) fs.rmSync(t.targetPath, { recursive: true, force: true });
   return { stdout: ok(`Smart clean removed ${targets.length} item(s).`), stderr: '', exitCode: 0 };
+}
+
+function resolveTargetProjectDir(raw?: string): string | null {
+  let target = expandPath(raw || '.');
+  if (!fs.existsSync(target) && raw && fs.existsSync(path.join(PROJECTS_DIR, raw))) {
+    target = path.join(PROJECTS_DIR, raw);
+  }
+  if (!isWithinAllowedRoots(target) || !fs.existsSync(target) || !fs.statSync(target).isDirectory()) {
+    return null;
+  }
+  return target;
+}
+
+interface AnalyzedProject {
+  path: string;
+  type: string;
+  languages: string[];
+  engine: string;
+  configs: string[];
+  detectedTools: Array<{ name: string; displayName: string; version: string }>;
+  missingTools: Array<{ name: string; displayName: string }>;
+  webScripts: Record<string, string>;
+  issues: Array<{ kind: string; target: string; label: string; fix: string }>;
+}
+
+async function analyzeProjectDir(target: string): Promise<AnalyzedProject> {
+  const commonFiles = [
+    'pubspec.yaml',
+    'settings.gradle.kts',
+    'settings.gradle',
+    'build.gradle.kts',
+    'build.gradle',
+    'AndroidManifest.xml',
+    'package.json',
+    'tsconfig.json',
+    'vite.config.ts',
+    'vite.config.js',
+    'next.config.mjs',
+    'next.config.ts',
+    'next.config.js',
+    'requirements.txt',
+    'pyproject.toml',
+    'setup.py',
+    'go.mod',
+    'Cargo.toml',
+    '.gitignore',
+    'README.md',
+  ];
+  const configs = commonFiles.filter((f) => fs.existsSync(path.join(target, f)));
+  if (fs.existsSync(path.join(target, 'app', 'build.gradle.kts')) || fs.existsSync(path.join(target, 'app', 'build.gradle'))) {
+    configs.push('app/build.gradle*');
+  }
+
+  let projType = 'Generic Directory';
+  let languages: string[] = [];
+  let engine = 'None';
+  let requiredTools: string[] = [];
+  let webScripts: Record<string, string> = {};
+
+  if (fs.existsSync(path.join(target, 'pubspec.yaml'))) {
+    projType = 'Flutter Application';
+    languages = ['Dart'];
+    engine = 'Flutter SDK';
+    requiredTools = ['flutter', 'android-tools'];
+  } else if (
+    fs.existsSync(path.join(target, 'build.gradle.kts')) ||
+    fs.existsSync(path.join(target, 'build.gradle')) ||
+    fs.existsSync(path.join(target, 'settings.gradle.kts')) ||
+    fs.existsSync(path.join(target, 'app', 'build.gradle.kts'))
+  ) {
+    projType = 'Android Application';
+    languages = ['Kotlin', 'Java'];
+    engine = 'Gradle / Android SDK';
+    requiredTools = ['java', 'kotlin', 'gradle', 'android-tools'];
+  } else if (fs.existsSync(path.join(target, 'package.json'))) {
+    engine = 'npm / Node.js';
+    requiredTools = ['node', 'npm'];
+    try {
+      const pkgData = JSON.parse(fs.readFileSync(path.join(target, 'package.json'), 'utf-8')) as {
+        dependencies?: Record<string, string>;
+        devDependencies?: Record<string, string>;
+        scripts?: Record<string, string>;
+      };
+      const deps = { ...(pkgData.dependencies ?? {}), ...(pkgData.devDependencies ?? {}) };
+      webScripts = pkgData.scripts ?? {};
+      if ('next' in deps) {
+        projType = 'Next.js Web Application';
+        engine = 'Next.js';
+      } else if ('vite' in deps || 'react' in deps) {
+        projType = 'react' in deps ? 'React / Vite Web Application' : 'Vite Web Application';
+        engine = 'Vite';
+        requiredTools.push('vite');
+      } else {
+        projType = 'Node.js / Web Application';
+      }
+      languages = fs.existsSync(path.join(target, 'tsconfig.json')) || 'typescript' in deps ? ['TypeScript', 'JavaScript'] : ['JavaScript'];
+    } catch {
+      projType = 'Node.js / Web Application';
+      languages = ['JavaScript'];
+    }
+  } else if (
+    fs.existsSync(path.join(target, 'requirements.txt')) ||
+    fs.existsSync(path.join(target, 'pyproject.toml')) ||
+    fs.existsSync(path.join(target, 'setup.py')) ||
+    fs.readdirSync(target).some((f) => f.endsWith('.py')) ||
+    (fs.existsSync(path.join(target, 'src')) && fs.readdirSync(path.join(target, 'src')).some((f) => f.endsWith('.py')))
+  ) {
+    projType = 'Python Application';
+    languages = ['Python'];
+    engine = 'pip / Python 3';
+    requiredTools = ['python'];
+  } else if (fs.existsSync(path.join(target, 'go.mod'))) {
+    projType = 'Go Application';
+    languages = ['Go'];
+    engine = 'Go Toolchain';
+    requiredTools = ['go'];
+  } else if (fs.existsSync(path.join(target, 'Cargo.toml'))) {
+    projType = 'Rust Application';
+    languages = ['Rust'];
+    engine = 'Cargo';
+    requiredTools = ['rust'];
+  } else if (fs.existsSync(path.join(target, 'index.html'))) {
+    projType = 'Static Website';
+    languages = ['HTML', 'CSS', 'JavaScript'];
+    engine = 'Static HTTP';
+  }
+
+  const registry = loadPackageSpecs();
+  const detectedTools: Array<{ name: string; displayName: string; version: string }> = [];
+  const missingTools: Array<{ name: string; displayName: string }> = [];
+  for (const key of Array.from(new Set(requiredTools))) {
+    const spec = resolvePkgSpec(key, registry);
+    if (!spec) continue;
+    const st = await inspectPackageStatus(spec);
+    if (st.installed) detectedTools.push({ name: spec.name, displayName: spec.display_name, version: st.version || 'Installed' });
+    else missingTools.push({ name: spec.name, displayName: spec.display_name });
+  }
+
+  const issues: Array<{ kind: string; target: string; label: string; fix: string }> = [];
+  for (const m of missingTools) {
+    issues.push({ kind: 'missing_tool', target: m.name, label: `Missing ${m.displayName}`, fix: `lmn install ${m.name}` });
+  }
+  if (fs.existsSync(path.join(target, 'package.json')) && !fs.existsSync(path.join(target, 'node_modules'))) {
+    issues.push({ kind: 'missing_node_modules', target, label: 'Missing node_modules dependencies', fix: 'npm install' });
+  }
+  const lmnPath = path.join(target, 'lmn');
+  if (fs.existsSync(lmnPath)) {
+    try {
+      fs.accessSync(lmnPath, fs.constants.X_OK);
+    } catch {
+      issues.push({ kind: 'chmod_lmn', target: lmnPath, label: './lmn script is not executable', fix: 'chmod +x ./lmn' });
+    }
+  }
+  if (!fs.existsSync(path.join(target, '.gitignore'))) {
+    issues.push({ kind: 'missing_gitignore', target: path.join(target, '.gitignore'), label: 'Missing .gitignore file', fix: 'Create tailored .gitignore' });
+  }
+  if (!fs.existsSync(path.join(target, 'README.md'))) {
+    issues.push({ kind: 'missing_readme', target: path.join(target, 'README.md'), label: 'Missing README.md file', fix: 'Create starter README.md' });
+  }
+  if (!fs.existsSync(path.join(target, '.git'))) {
+    issues.push({ kind: 'missing_git', target, label: 'Git repository not initialized', fix: 'git init' });
+  }
+
+  return { path: target, type: projType, languages, engine, configs, detectedTools, missingTools, webScripts, issues };
+}
+
+async function cmdAnalyze(args: string[]): Promise<{ stdout: string; stderr: string; exitCode: number }> {
+  const raw = args[0] ?? '.';
+  const target = resolveTargetProjectDir(raw);
+  if (!target) return { stdout: '', stderr: errLine(`Project directory not found or restricted: ${raw}`), exitCode: 2 };
+  const info = await analyzeProjectDir(target);
+  const lines = [
+    title('Project Analysis'),
+    `Path     : ${formatDisplayPath(target)}`,
+    `Type     : ${info.type}`,
+    `Language : ${info.languages.length ? info.languages.join(', ') : 'Unknown'}`,
+    `Engine   : ${info.engine}`,
+    `Config   : ${info.configs.length ? info.configs.join(', ') : 'None detected'}`,
+  ];
+  if (info.detectedTools.length) {
+    lines.push(`\n${paint('Detected:', '32;1')}`);
+    for (const t of info.detectedTools) lines.push(`  ${paint('✓', '32;1')} ${t.displayName.padEnd(16, ' ')} ${t.version}`);
+  }
+  if (info.missingTools.length) {
+    lines.push(`\n${paint('Missing:', '31;1')}`);
+    for (const m of info.missingTools) lines.push(`  ${paint('✗', '31')} ${m.displayName}`);
+    lines.push(`\nSuggestion: Run: lmn install ${info.missingTools[0].name}`);
+  } else {
+    lines.push('', ok('All core project tools are available.'));
+  }
+  return { stdout: lines.join('\n'), stderr: '', exitCode: 0 };
+}
+
+async function cmdDetect(args: string[]): Promise<{ stdout: string; stderr: string; exitCode: number }> {
+  const raw = args[0] ?? '.';
+  const target = resolveTargetProjectDir(raw);
+  if (!target) return { stdout: '', stderr: errLine(`Directory not found or restricted: ${raw}`), exitCode: 2 };
+  const info = await analyzeProjectDir(target);
+  const lines = [title('Environment Detection'), `Detected : ${info.type} (${path.basename(target)})`];
+  if (info.languages.length) lines.push(`Stack    : ${info.languages.join(', ')}`);
+  if (info.detectedTools.length) {
+    lines.push(`Ready    : ${info.detectedTools.map((t) => `${t.displayName} ${t.version}`).join(', ')}`);
+  }
+  if (info.missingTools.length) {
+    lines.push(`Missing  : ${info.missingTools.map((m) => m.displayName).join(', ')}`);
+    for (const m of info.missingTools) lines.push(`Recommendation: lmn install ${m.name}`);
+  } else {
+    const nonTool = info.issues.filter((i) => i.kind !== 'missing_tool');
+    if (nonTool.length) {
+      lines.push(`Gaps     : ${nonTool.slice(0, 3).map((i) => i.label).join(', ')}`);
+      lines.push('Recommendation: lmn fix');
+    } else {
+      lines.push(ok('Environment matches detected project cleanly.'));
+    }
+  }
+  return { stdout: lines.join('\n'), stderr: '', exitCode: 0 };
+}
+
+async function cmdFixSmart(
+  args: string[],
+  cols = 80,
+): Promise<{ stdout: string; stderr: string; exitCode: number; meta?: CommandResult['meta'] }> {
+  const autoYes = args.includes('-y') || args.includes('--yes');
+  const autoFlag = args.includes('--auto');
+  const positional = args.filter((a) => !a.startsWith('-'));
+
+  let target = process.cwd();
+  if (positional.length > 0 && !autoFlag) {
+    const maybeDir = resolveTargetProjectDir(positional.join(' '));
+    if (!maybeDir) {
+      return cmdAi('fix', args);
+    }
+    target = maybeDir;
+  } else if (positional.length > 0) {
+    const maybeDir = resolveTargetProjectDir(positional[0]);
+    if (maybeDir) target = maybeDir;
+  }
+
+  const info = await analyzeProjectDir(target);
+  const lines = [title(`Lmn Auto-Fix: ${path.basename(target)}`)];
+  if (info.issues.length === 0) {
+    lines.push(ok('No repairable problems detected.'));
+    return { stdout: lines.join('\n'), stderr: '', exitCode: 0 };
+  }
+  lines.push('Detected problems & proposed fixes:');
+  info.issues.forEach((iss, i) => {
+    lines.push(`  ${i + 1}. ${paint(iss.label, '33;1')} -> ${iss.fix}`);
+  });
+  if (!autoYes) {
+    return {
+      stdout: lines.join('\n'),
+      stderr: '',
+      exitCode: 0,
+      meta: { promptType: 'fix-confirm', promptLabel: 'Apply these fixes? [y/N]: ', options: ['Yes', 'No'] },
+    };
+  }
+
+  let fixed = 0;
+  for (const iss of info.issues) {
+    if (iss.kind === 'chmod_lmn') {
+      fs.chmodSync(iss.target, fs.statSync(iss.target).mode | 0o111);
+      lines.push(ok('Made ./lmn executable'));
+      fixed += 1;
+    } else if (iss.kind === 'missing_gitignore') {
+      fs.writeFileSync(iss.target, '__pycache__/\n*.py[cod]\n.env\n.venv/\nnode_modules/\ndist/\nbuild/\n.gradle/\n*.apk\n', 'utf-8');
+      lines.push(ok('Created .gitignore'));
+      fixed += 1;
+    } else if (iss.kind === 'missing_readme') {
+      fs.writeFileSync(iss.target, `# ${path.basename(target)}\n\n- Type: ${info.type}\n- Language: ${info.languages.join(', ') || 'General'}\n`, 'utf-8');
+      lines.push(ok('Created README.md'));
+      fixed += 1;
+    } else if (iss.kind === 'missing_git' && (await whichExecutable('git'))) {
+      const res = await execFileAsync('git', ['init', '-q'], { cwd: target, timeout: 4000 }).catch(() => null);
+      if (res) {
+        lines.push(ok('Initialized Git repository'));
+        fixed += 1;
+      }
+    } else if (iss.kind === 'missing_node_modules' && (await whichExecutable('npm'))) {
+      const step = await runShellStep(`cd "${target}" && npm install`, 120_000);
+      if (step.exitCode === 0) {
+        lines.push(ok('Installed npm dependencies'));
+        fixed += 1;
+      }
+    } else if (iss.kind === 'missing_tool') {
+      const inst = await cmdInstall([iss.target, '-y'], cols);
+      if (inst.exitCode === 0) {
+        if (inst.stdout) lines.push(inst.stdout);
+        fixed += 1;
+      }
+    }
+  }
+  if (fixed > 0) recordHistoryEvent('auto_fix', `${path.basename(target)}: applied ${fixed} fix(es)`);
+  lines.push(`\nAuto-fix complete: ${fixed}/${info.issues.length} fix(es) applied.`);
+  return { stdout: lines.join('\n'), stderr: '', exitCode: 0 };
+}
+
+async function cmdDeploy(
+  args: string[],
+): Promise<{ stdout: string; stderr: string; exitCode: number; meta?: CommandResult['meta'] }> {
+  const autoYes = args.includes('-y') || args.includes('--yes');
+  const positional = args.filter((a) => !a.startsWith('-'));
+  const target = resolveTargetProjectDir(positional[0] ?? '.');
+  if (!target) return { stdout: '', stderr: errLine(`Project directory not found or restricted: ${positional[0] ?? '.'}`), exitCode: 2 };
+
+  const info = await analyzeProjectDir(target);
+  const ptype = info.type;
+  let plan = 'Create clean release archive in dist/';
+  let runCmdStr = '';
+  if (ptype.includes('Flutter')) {
+    plan = 'Build Flutter APK (flutter build apk)';
+    runCmdStr = 'flutter build apk';
+  } else if (ptype.includes('Android')) {
+    plan = 'Build Android APK (./gradlew assembleDebug)';
+    runCmdStr = fs.existsSync(path.join(target, 'gradlew')) ? './gradlew assembleDebug' : 'gradle assembleDebug';
+  } else if (fs.existsSync(path.join(target, 'package.json')) && info.webScripts.build) {
+    plan = 'Build Web production bundle (npm run build)';
+    runCmdStr = 'npm run build';
+  } else if (ptype.includes('Python')) {
+    plan = 'Compile-check Python sources & create dist/ release ZIP';
+  } else if (ptype.includes('Go')) {
+    plan = `Build Go binary -> dist/${path.basename(target)}`;
+    runCmdStr = `mkdir -p dist && go build -o dist/${path.basename(target)} ./...`;
+  } else if (ptype.includes('Rust')) {
+    plan = 'Build Rust release binary (cargo build --release)';
+    runCmdStr = 'cargo build --release';
+  }
+
+  const lines = [title(`Lmn Deploy: ${path.basename(target)}`), `Detected type : ${ptype}`, `Project path  : ${formatDisplayPath(target)}`, `Action        : ${plan}`];
+  if (!autoYes) {
+    return {
+      stdout: lines.join('\n'),
+      stderr: '',
+      exitCode: 0,
+      meta: { promptType: 'deploy-confirm', promptLabel: 'Proceed with build/deploy? [Y/n]: ', options: ['Yes', 'No'] },
+    };
+  }
+
+  if (runCmdStr) {
+    const res = await runShellStep(`cd "${target}" && ${runCmdStr}`, 120_000);
+    if (res.output) lines.push(...res.output.split(/\r?\n/).slice(-8));
+    if (res.exitCode !== 0) return { stdout: lines.join('\n'), stderr: errLine(`Build failed (exit ${res.exitCode}).`), exitCode: res.exitCode };
+    recordHistoryEvent('project_deploy', `${path.basename(target)} (${ptype})`);
+    lines.push(ok('Build & deploy step completed successfully.'));
+    return { stdout: lines.join('\n'), stderr: '', exitCode: 0 };
+  }
+
+  if (ptype.includes('Python')) {
+    const pyCheck = await runShellStep(`cd "${target}" && python3 -m compileall -q .`, 20_000);
+    if (pyCheck.exitCode !== 0) {
+      return { stdout: lines.join('\n'), stderr: errLine(`Python syntax check failed: ${pyCheck.output}`), exitCode: 1 };
+    }
+    lines.push(ok('Python bytecode compile check passed.'));
+  }
+
+  const distDir = path.join(target, 'dist');
+  fs.mkdirSync(distDir, { recursive: true });
+  const archiveName = `${path.basename(target)}-release.zip`;
+  const archivePath = path.join(distDir, archiveName);
+  const zipEntries: Array<{ name: string; data: Buffer }> = [];
+  const walkZip = (dir: string) => {
+    for (const item of fs.readdirSync(dir, { withFileTypes: true })) {
+      if (item.isSymbolicLink() || ['.git', 'node_modules', '__pycache__', '.venv', 'dist'].includes(item.name)) continue;
+      const full = path.join(dir, item.name);
+      if (item.isDirectory()) walkZip(full);
+      else if (item.isFile()) zipEntries.push({ name: path.join(path.basename(target), path.relative(target, full)), data: fs.readFileSync(full) });
+    }
+  };
+  walkZip(target);
+  const buf = buildZipBuffer(zipEntries);
+  fs.writeFileSync(archivePath, buf);
+  recordHistoryEvent('project_deploy', `${path.basename(target)} -> ${archiveName}`);
+  lines.push(ok(`Release package ready: ${formatDisplayPath(archivePath)} (${zipEntries.length} files, ${humanBytes(buf.length)})`));
+  return { stdout: lines.join('\n'), stderr: '', exitCode: 0 };
+}
+
+async function cmdUpgrade(args: string[]): Promise<{ stdout: string; stderr: string; exitCode: number; meta?: CommandResult['meta'] }> {
+  const action = (args[0] ?? 'check').toLowerCase();
+  if (action === 'all') return cmdAllUpdate(args.slice(1));
+  if (action !== 'check') return { stdout: '', stderr: errLine('Usage: lmn upgrade check'), exitCode: 2 };
+
+  const lines = [title('Lmn Upgrade Check'), 'Updates Found:'];
+  let updatesFound = 0;
+  let lmnRemote = '';
+  try {
+    const r = await fetch(`https://raw.githubusercontent.com/${UPDATE_REPO}/${UPDATE_BRANCH}/version.json`, {
+      headers: { 'User-Agent': `lmn-tool/${VERSION}` },
+    });
+    if (r.ok) {
+      const m = (await r.json()) as { version?: string };
+      const remote = String(m.version ?? '').trim();
+      if (remote && compareVersions(versionTuple(remote), versionTuple(VERSION)) > 0) {
+        lmnRemote = remote;
+        updatesFound += 1;
+      }
+    }
+  } catch {
+    // ignore
+  }
+  lines.push(
+    lmnRemote
+      ? `  ${paint('↑', '33;1')} ${'Lmn Tool'.padEnd(14, ' ')}: ${VERSION} -> ${lmnRemote}`
+      : `  ${paint('✓', '32;1')} ${'Lmn Tool'.padEnd(14, ' ')}: No update (${VERSION})`,
+  );
+
+  const registry = loadPackageSpecs();
+  const specs = Object.values(registry);
+  const statuses = await Promise.all(specs.map((s) => inspectPackageStatus(s)));
+  const installed = specs.map((s, idx) => ({ spec: s, st: statuses[idx] })).filter((x) => x.st.installed);
+  const latestArr = await Promise.all(installed.map((x) => fetchLatestPkgVersion(x.spec)));
+
+  for (let i = 0; i < installed.length; i += 1) {
+    const { spec, st } = installed[i];
+    const latest = latestArr[i];
+    if (latest && isOutdatedVersion(st.version, latest)) {
+      updatesFound += 1;
+      lines.push(`  ${paint('↑', '33;1')} ${spec.display_name.padEnd(14, ' ')}: ${st.version} -> ${latest}`);
+    } else {
+      lines.push(`  ${paint('✓', '32;1')} ${spec.display_name.padEnd(14, ' ')}: ${st.version ? `No update (${st.version})` : 'No update'}`);
+    }
+  }
+
+  lines.push(`\nChecked ${installed.length} installed tool(s); ${updatesFound} update(s) available.`);
+  if (updatesFound > 0) lines.push("Run 'lmn all update' to install updates with confirmation.");
+  return { stdout: lines.join('\n'), stderr: '', exitCode: 0 };
+}
+
+const PROFILES: Record<string, { title: string; description: string; tools: string[] }> = {
+  mobile: { title: 'Mobile & Android Developer', description: 'Java, Kotlin, Gradle, Android Tools, Flutter & Git', tools: ['java', 'kotlin', 'gradle', 'android-tools', 'flutter', 'git'] },
+  android: { title: 'Android Developer', description: 'Java, Kotlin, Gradle, Android Tools & Git', tools: ['java', 'kotlin', 'gradle', 'android-tools', 'git'] },
+  web: { title: 'Web Frontend & Node.js Developer', description: 'Node.js, npm, Vite & Git', tools: ['node', 'npm', 'vite', 'git'] },
+  python: { title: 'Python & CLI Developer', description: 'Python 3, Git & cURL', tools: ['python', 'git', 'curl'] },
+  ai: { title: 'AI & Automation Developer', description: 'Python 3, Node.js, Git & cURL', tools: ['python', 'node', 'git', 'curl'] },
+  systems: { title: 'Systems & Native Developer', description: 'Go, Rust, CMake, Make & Git', tools: ['go', 'rust', 'cmake', 'make', 'git'] },
+};
+
+async function cmdProfile(
+  args: string[],
+  cols = 80,
+): Promise<{ stdout: string; stderr: string; exitCode: number; meta?: CommandResult['meta'] }> {
+  const autoYes = args.includes('-y') || args.includes('--yes');
+  const raw = (args.find((a) => !a.startsWith('-')) ?? 'list').toLowerCase();
+  if (raw === 'list') {
+    const lines = [title('Developer Profiles')];
+    for (const [key, spec] of Object.entries(PROFILES)) {
+      lines.push(`  ${paint(key.padEnd(10, ' '), '32;1')} ${spec.description}`);
+    }
+    lines.push('\nUsage: lmn profile <name> [-y]');
+    return { stdout: lines.join('\n'), stderr: '', exitCode: 0 };
+  }
+  const prof = PROFILES[raw];
+  if (!prof) return { stdout: '', stderr: errLine(`Unknown profile: '${raw}'. Available: ${Object.keys(PROFILES).join(', ')}`), exitCode: 2 };
+
+  const registry = loadPackageSpecs();
+  const lines = [title(`Profile: ${prof.title}`), 'Required:'];
+  const missing: string[] = [];
+  for (const key of prof.tools) {
+    const spec = resolvePkgSpec(key, registry);
+    if (!spec) continue;
+    const st = await inspectPackageStatus(spec);
+    if (st.installed) lines.push(`  ${paint('✓', '32;1')} ${spec.display_name.padEnd(16, ' ')} ${st.version || 'Installed'}`);
+    else {
+      lines.push(`  ${paint('✗', '31')} ${spec.display_name.padEnd(16, ' ')} (missing)`);
+      missing.push(spec.name);
+    }
+  }
+  if (missing.length === 0) {
+    lines.push('', ok(`All tools for profile '${raw}' are installed.`));
+    return { stdout: lines.join('\n'), stderr: '', exitCode: 0 };
+  }
+  lines.push(`\nMissing (${missing.length}): ${missing.join(', ')}`);
+  if (!autoYes) {
+    return {
+      stdout: lines.join('\n'),
+      stderr: '',
+      exitCode: 0,
+      meta: { promptType: 'profile-install-confirm', promptLabel: 'Install missing profile tools now? [y/N]: ', options: ['Yes', 'No'] },
+    };
+  }
+  let okCount = 0;
+  for (const pkgName of missing) {
+    const r = await cmdInstall([pkgName, '-y'], cols);
+    if (r.stdout) lines.push(r.stdout);
+    if (r.exitCode === 0) okCount += 1;
+  }
+  recordHistoryEvent('profile_apply', `${raw} (+${okCount} tool(s))`);
+  lines.push(ok(`Profile '${raw}' setup finished (${okCount}/${missing.length} installed).`));
+  return { stdout: lines.join('\n'), stderr: '', exitCode: 0 };
+}
+
+async function cmdExport(args: string[]): Promise<{ stdout: string; stderr: string; exitCode: number; meta?: CommandResult['meta'] }> {
+  fs.mkdirSync(BACKUPS_DIR, { recursive: true });
+  const pad = (n: number) => String(n).padStart(2, '0');
+  const now = new Date();
+  const stamp = `${now.getFullYear()}${pad(now.getMonth() + 1)}${pad(now.getDate())}_${pad(now.getHours())}${pad(now.getMinutes())}${pad(now.getSeconds())}`;
+  const rawOut = args.find((a) => !a.startsWith('-'));
+  let dest = path.join(BACKUPS_DIR, `lmn_env_${stamp}.zip`);
+  if (rawOut) {
+    const resolved = expandPath(rawOut);
+    if (!isWithinAllowedRoots(resolved)) return { stdout: '', stderr: errLine('Export target must be inside ~ or workspace.'), exitCode: 2 };
+    dest = fs.existsSync(resolved) && fs.statSync(resolved).isDirectory() ? path.join(resolved, `lmn_env_${stamp}.zip`) : resolved;
+  }
+  fs.mkdirSync(path.dirname(dest), { recursive: true });
+
+  const registry = loadPackageSpecs();
+  const specs = Object.values(registry);
+  const statuses = await Promise.all(specs.map((s) => inspectPackageStatus(s)));
+  const installedTools: Record<string, string> = {};
+  specs.forEach((s, idx) => {
+    if (statuses[idx].installed) installedTools[s.name] = statuses[idx].version || 'installed';
+  });
+
+  const manifest = {
+    lmn_version: VERSION,
+    repo: `${UPDATE_REPO}@${UPDATE_BRANCH}`,
+    exported_at: now.toISOString(),
+    platform: isTermuxEnv() ? 'termux' : os.platform(),
+    installed_tools: installedTools,
+    config: loadConfig(),
+  };
+
+  const entries: Array<{ name: string; data: Buffer }> = [{ name: 'environment.json', data: Buffer.from(JSON.stringify(manifest, null, 2) + '\n', 'utf-8') }];
+  if (fs.existsSync(CONFIG_FILE)) entries.push({ name: 'config/config.json', data: fs.readFileSync(CONFIG_FILE) });
+  for (const [sub, folder, ext] of [
+    ['workspaces', WORKSPACES_DIR, '.json'],
+    ['templates', path.join(process.cwd(), 'templates'), '.json'],
+    ['plugins', path.join(DATA_DIR, 'plugins'), '.py'],
+  ] as const) {
+    if (!fs.existsSync(folder)) continue;
+    for (const f of fs.readdirSync(folder).sort()) {
+      if (f.endsWith(ext)) entries.push({ name: `${sub}/${f}`, data: fs.readFileSync(path.join(folder, f)) });
+    }
+  }
+  const zipBuf = buildZipBuffer(entries);
+  fs.writeFileSync(dest, zipBuf);
+  recordHistoryEvent('env_export', `${path.basename(dest)} (${Object.keys(installedTools).length} tools)`, { type: 'remove_file', path: dest });
+  const lines = [
+    title('Lmn Environment Export'),
+    ok(`Exported environment snapshot: ${formatDisplayPath(dest)}`),
+    `Tools recorded : ${Object.keys(installedTools).length}`,
+    `Archive size   : ${humanBytes(zipBuf.length)} (${entries.length} entries)`,
+  ];
+  const backupFile = path.dirname(dest) === path.resolve(BACKUPS_DIR) ? path.basename(dest) : undefined;
+  return { stdout: lines.join('\n'), stderr: '', exitCode: 0, meta: backupFile ? { backupFile } : undefined };
+}
+
+function readZipEntries(buf: Buffer): Array<{ name: string; data: Buffer }> {
+  const out: Array<{ name: string; data: Buffer }> = [];
+  let offset = 0;
+  while (offset + 30 <= buf.length && buf.readUInt32LE(offset) === 0x04034b50) {
+    const flags = buf.readUInt16LE(offset + 6);
+    const method = buf.readUInt16LE(offset + 8);
+    let compSize = buf.readUInt32LE(offset + 18);
+    const nameLen = buf.readUInt16LE(offset + 26);
+    const extraLen = buf.readUInt16LE(offset + 28);
+    const name = buf.subarray(offset + 30, offset + 30 + nameLen).toString('utf-8');
+    const dataStart = offset + 30 + nameLen + extraLen;
+    if ((flags & 0x08) !== 0 && compSize === 0) break;
+    const rawSlice = buf.subarray(dataStart, dataStart + compSize);
+    const data = method === 0 ? rawSlice : method === 8 ? zlib.inflateRawSync(rawSlice) : Buffer.alloc(0);
+    if (!name.endsWith('/')) out.push({ name, data });
+    offset = dataStart + compSize;
+  }
+  return out;
+}
+
+async function cmdImport(
+  args: string[],
+  cols = 80,
+): Promise<{ stdout: string; stderr: string; exitCode: number; meta?: CommandResult['meta'] }> {
+  const autoYes = args.includes('-y') || args.includes('--yes');
+  const rawSrc = args.find((a) => !a.startsWith('-'));
+  if (!rawSrc) return { stdout: '', stderr: errLine('Usage: lmn import <archive.zip>'), exitCode: 2 };
+  let archive = expandPath(rawSrc);
+  if (!fs.existsSync(archive) && fs.existsSync(path.join(BACKUPS_DIR, rawSrc))) archive = path.join(BACKUPS_DIR, rawSrc);
+  if (!isWithinAllowedRoots(archive) || !fs.existsSync(archive) || !fs.statSync(archive).isFile()) {
+    return { stdout: '', stderr: errLine(`Export archive not found: ${rawSrc}`), exitCode: 2 };
+  }
+  let entries: Array<{ name: string; data: Buffer }>;
+  try {
+    entries = readZipEntries(fs.readFileSync(archive));
+  } catch (e: unknown) {
+    return { stdout: '', stderr: errLine(`Invalid export archive: ${e instanceof Error ? e.message : String(e)}`), exitCode: 1 };
+  }
+  const envEntry = entries.find((e) => e.name === 'environment.json');
+  const envData = envEntry ? (JSON.parse(envEntry.data.toString('utf-8')) as { lmn_version?: string; installed_tools?: Record<string, string> }) : {};
+  const registry = loadPackageSpecs();
+  const missingTools: string[] = [];
+  for (const t of Object.keys(envData.installed_tools ?? {})) {
+    const spec = resolvePkgSpec(t, registry);
+    if (spec && !(await inspectPackageStatus(spec)).installed) missingTools.push(spec.name);
+  }
+  const lines = [
+    title('Lmn Environment Import'),
+    `Archive        : ${formatDisplayPath(archive)}`,
+    `Snapshot Lmn   : ${envData.lmn_version ?? 'unknown'}`,
+    `Entries        : ${entries.length}`,
+    `Missing tools  : ${missingTools.length} (${missingTools.length ? missingTools.join(', ') : 'none'})`,
+  ];
+  if (!autoYes) {
+    return {
+      stdout: lines.join('\n'),
+      stderr: '',
+      exitCode: 0,
+      meta: { promptType: 'import-confirm', promptLabel: 'Restore settings & install missing tools? [y/N]: ', options: ['Yes', 'No'] },
+    };
+  }
+  let restored = 0;
+  for (const item of entries) {
+    const parts = item.name.split('/').filter(Boolean);
+    if (parts.length < 2 || parts.includes('..')) continue;
+    const [head, fileName] = [parts[0], parts[parts.length - 1]];
+    let dest: string | null = null;
+    if (head === 'config' && fileName === 'config.json') dest = CONFIG_FILE;
+    else if (head === 'workspaces' || head === 'templates' || head === 'plugins') dest = path.join(DATA_DIR, head, fileName);
+    if (!dest) continue;
+    fs.mkdirSync(path.dirname(dest), { recursive: true });
+    fs.writeFileSync(dest, item.data);
+    restored += 1;
+  }
+  lines.push(ok(`Imported ${restored} file(s) from ${path.basename(archive)}.`));
+  for (const pkg of missingTools) {
+    const inst = await cmdInstall([pkg, '-y'], cols);
+    if (inst.stdout) lines.push(inst.stdout);
+  }
+  recordHistoryEvent('env_import', `${path.basename(archive)} (${restored} files)`);
+  return { stdout: lines.join('\n'), stderr: '', exitCode: 0 };
 }
 
 export async function runLmnCommand(rawInput: string, columns = 80): Promise<CommandResult> {
@@ -3529,6 +4272,20 @@ export async function runLmnCommand(rawInput: string, columns = 80): Promise<Com
     res = await cmdAllUpdate(allArgs);
   } else if (cmd === 'workspace') {
     res = await cmdWorkspace(args);
+  } else if (cmd === 'profile') {
+    res = await cmdProfile(args, columns);
+  } else if (cmd === 'upgrade') {
+    res = await cmdUpgrade(args);
+  } else if (cmd === 'export') {
+    res = await cmdExport(args);
+  } else if (cmd === 'import') {
+    res = await cmdImport(args, columns);
+  } else if (cmd === 'analyze') {
+    res = await cmdAnalyze(args);
+  } else if (cmd === 'detect') {
+    res = await cmdDetect(args);
+  } else if (cmd === 'deploy') {
+    res = await cmdDeploy(args);
   } else if (cmd === 'template') {
     res = cmdTemplateList();
   } else if (cmd === 'find') {
@@ -3536,7 +4293,11 @@ export async function runLmnCommand(rawInput: string, columns = 80): Promise<Com
   } else if (cmd === 'history') {
     res = cmdHistory(args);
   } else if (cmd === 'plugin') {
-    res = cmdPlugin(args);
+    res = await cmdPlugin(args);
+  } else if (cmd === 'mcp') {
+    res = await cmdMcp(args);
+  } else if (cmd === 'sandbox') {
+    res = await cmdSandbox(args);
   } else if (cmd === 'security') {
     res = cmdSecurity(args);
   } else if (cmd === 'github') {
@@ -3622,10 +4383,12 @@ export async function runLmnCommand(rawInput: string, columns = 80): Promise<Com
       case 'adb':
         res = await cmdAndroid(cmd, args);
         break;
+      case 'fix':
+        res = await cmdFixSmart(args, columns);
+        break;
       case 'ask':
       case 'explain':
       case 'review':
-      case 'fix':
       case 'commit':
         res = await cmdAi(cmd, args);
         break;
@@ -3715,17 +4478,28 @@ export const COMMAND_CATALOG: CommandCatalogItem[] = [
   { name: 'help', category: 'Core', usage: 'lmn help [section]', summary: 'Grouped command reference', defaultCommand: 'lmn help' },
   { name: 'version', category: 'Core', usage: 'lmn version', summary: `Show Lmn Tool v${VERSION}`, defaultCommand: 'lmn version' },
   { name: 'status', category: 'Core', usage: 'lmn status', summary: 'Environment summary dashboard', defaultCommand: 'lmn status' },
+  { name: 'upgrade check', category: 'Core', usage: 'lmn upgrade check', summary: 'Check Lmn & tool updates safely', defaultCommand: 'lmn upgrade check' },
   { name: 'update', category: 'Core', usage: 'lmn update --check', summary: 'Check GitHub update manifest', defaultCommand: 'lmn update --check' },
   { name: 'all update', category: 'Core', usage: 'lmn all update', summary: 'Check Lmn + installed dev tools', defaultCommand: 'lmn all update' },
   { name: 'doctor', category: 'Core', usage: 'lmn doctor', summary: 'Check tools, storage & permissions', defaultCommand: 'lmn doctor' },
+  { name: 'export', category: 'Core', usage: 'lmn export', summary: 'Export environment & tools to ZIP', defaultCommand: 'lmn export' },
   { name: 'history', category: 'Core', usage: 'lmn history', summary: 'View action history & undo', defaultCommand: 'lmn history' },
   { name: 'config', category: 'Core', usage: 'lmn config show', summary: 'View/set tool configuration', defaultCommand: 'lmn config show' },
   { name: 'self-test', category: 'Core', usage: 'lmn self-test', summary: 'Run built-in verification tests', defaultCommand: 'lmn self-test' },
+  { name: 'sandbox python', category: 'Development', usage: 'lmn sandbox python -c CODE', summary: 'Run isolated Python sandbox', defaultCommand: 'lmn sandbox python -c "print(6 * 7)"' },
+  { name: 'sandbox node', category: 'Development', usage: 'lmn sandbox node -c CODE', summary: 'Run isolated Node.js sandbox', defaultCommand: 'lmn sandbox node -c "console.log(6 * 7)"' },
+  { name: 'mcp tools', category: 'AI', usage: 'lmn mcp tools', summary: 'List exposed MCP Server tools', defaultCommand: 'lmn mcp tools' },
+  { name: 'mcp status', category: 'AI', usage: 'lmn mcp status', summary: 'Inspect MCP Server daemon status', defaultCommand: 'lmn mcp status' },
 
   { name: 'new', category: 'Project', usage: 'lmn new [name...]', summary: 'Interactive smart project wizard', defaultCommand: 'lmn new MyApp' },
+  { name: 'analyze', category: 'Project', usage: 'lmn analyze [path]', summary: 'Detect project stack & gaps', defaultCommand: 'lmn analyze .' },
+  { name: 'detect', category: 'Project', usage: 'lmn detect [path]', summary: 'Detect stack & missing tools', defaultCommand: 'lmn detect .' },
+  { name: 'fix', category: 'Project', usage: 'lmn fix [path]', summary: 'Smart auto-fix project issues', defaultCommand: 'lmn fix .' },
+  { name: 'deploy', category: 'Project', usage: 'lmn deploy [path]', summary: 'Build or package release artifact', defaultCommand: 'lmn deploy .' },
   { name: 'template list', category: 'Project', usage: 'lmn template list', summary: 'List reusable project templates', defaultCommand: 'lmn template list' },
   { name: 'project doctor', category: 'Project', usage: 'lmn project doctor', summary: 'Check project SDKs, Git & files', defaultCommand: 'lmn project doctor .' },
   { name: 'workspace', category: 'Project', usage: 'lmn workspace list', summary: 'List & check dev workspaces', defaultCommand: 'lmn workspace list' },
+  { name: 'profile', category: 'Project', usage: 'lmn profile list', summary: 'Inspect or apply dev profiles', defaultCommand: 'lmn profile list' },
   { name: 'list', category: 'Project', usage: 'lmn project list', summary: 'List projects in ~/Projects', defaultCommand: 'lmn project list' },
   { name: 'open', category: 'Project', usage: 'lmn project open <name>', summary: 'Inspect project directory', defaultCommand: 'lmn project open MyApp' },
 

@@ -32,7 +32,7 @@ from lmn_tool.utils import (
     warn,
 )
 
-BUILD_ARTIFACT_DIRS = {"__pycache__", ".pytest_cache", ".mypy_cache", ".dart_tool", "dist"}
+BUILD_ARTIFACT_DIRS = {"__pycache__", ".pytest_cache", ".mypy_cache", ".dart_tool", "dist", "build", ".gradle"}
 
 
 def cmd_status(args: argparse.Namespace) -> int:
@@ -76,6 +76,15 @@ def cmd_status(args: argparse.Namespace) -> int:
         print(f"Updates  : {updates} available")
     else:
         print("Updates  : Run 'lmn all update' to check for updates")
+
+    issues = 0
+    entry_script = Path(__file__).resolve().parent.parent / "lmn"
+    if entry_script.is_file() and not os.access(entry_script, os.X_OK):
+        issues += 1
+    if installed_tools == 0:
+        issues += 1
+    issue_label = paint("0 detected ✓", "32;1") if issues == 0 else paint(f"{issues} detected (run: lmn fix)", "33;1")
+    print(f"Issues   : {issue_label}")
 
     if (Path.cwd() / ".git").exists() and shutil.which("git"):
         res = run_command(["git", "rev-parse", "--abbrev-ref", "HEAD"], timeout=3)
@@ -130,6 +139,14 @@ def cmd_find(args: argparse.Namespace) -> int:
         name for name in sorted(load_packages()) if q in name.casefold()
     ]
 
+    def _safe_sz(p: Path) -> str:
+        try:
+            if p.is_file():
+                return human_bytes(p.stat().st_size)
+        except OSError:
+            pass
+        return ""
+
     if proj_matches:
         print(f"\n{paint('Projects:', '36;1')}")
         for p in proj_matches[:15]:
@@ -141,11 +158,13 @@ def cmd_find(args: argparse.Namespace) -> int:
     if apk_matches:
         print(f"\n{paint('APK Files:', '36;1')}")
         for a in apk_matches[:15]:
-            print(f"  [APK]  {a}")
+            sz = _safe_sz(a)
+            print(f"  [APK]  {a}{f' ({sz})' if sz else ''}")
     if file_matches:
         print(f"\n{paint('Files:', '36;1')}")
         for f in file_matches[:20]:
-            print(f"  [FILE] {f}")
+            sz = _safe_sz(f)
+            print(f"  [FILE] {f}{f' ({sz})' if sz else ''}")
     if pkg_matches:
         print(f"\n{paint('Installable Packages:', '36;1')}")
         for pkg in pkg_matches:
@@ -283,6 +302,13 @@ def cmd_clean_smart(args: argparse.Namespace) -> int:
 
     if CACHE_DIR.is_dir():
         candidates.append(("Lmn cache", CACHE_DIR, _dir_size(CACHE_DIR)))
+    for label, cache_path in (
+        ("Gradle cache", HOME / ".gradle" / "caches"),
+        ("npm cache", HOME / ".npm" / "_cacache"),
+        ("pip cache", HOME / ".cache" / "pip"),
+    ):
+        if cache_path.is_dir():
+            candidates.append((label, cache_path, _dir_size(cache_path)))
 
     projects_root = get_projects_root()
     if projects_root.is_dir():

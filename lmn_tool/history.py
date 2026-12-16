@@ -27,7 +27,7 @@ def _load_history() -> list[dict[str, Any]]:
 
 
 def _save_history(entries: list[dict[str, Any]]) -> None:
-    DATA_DIR.mkdir(parents=True, exist_ok=True)
+    HISTORY_FILE.parent.mkdir(parents=True, exist_ok=True)
     HISTORY_FILE.write_text(
         json.dumps(entries[-MAX_HISTORY_ENTRIES:], indent=2) + "\n",
         encoding="utf-8",

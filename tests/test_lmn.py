@@ -43,14 +43,15 @@ class LmnCliTests(unittest.TestCase):
             manifest["sha256"],
             hashlib.sha256((REPO_ROOT / "lmn").read_bytes()).hexdigest(),
         )
-        for sub_name, glob_pat in (("packages", "*.json"), ("templates", "*.json"), ("plugins", "*.py")):
-            for item in (REPO_ROOT / sub_name).glob(glob_pat):
-                rel = f"{sub_name}/{item.name}"
-                self.assertIn(rel, manifest["files"])
-                self.assertEqual(
-                    manifest["files"][rel],
-                    hashlib.sha256(item.read_bytes()).hexdigest(),
-                )
+        for sub_name, glob_pats in (("packages", ("*.json",)), ("templates", ("*.json",)), ("plugins", ("*.py", "*.json"))):
+            for glob_pat in glob_pats:
+                for item in (REPO_ROOT / sub_name).rglob(glob_pat):
+                    rel = str(item.relative_to(REPO_ROOT)).replace(os.sep, "/")
+                    self.assertIn(rel, manifest["files"])
+                    self.assertEqual(
+                        manifest["files"][rel],
+                        hashlib.sha256(item.read_bytes()).hexdigest(),
+                    )
 
     def test_help_and_section_filtering(self) -> None:
         code_all, out_all = self._run("help")
@@ -363,6 +364,101 @@ class LmnCliTests(unittest.TestCase):
         self.assertIsNone(re.search(r"[\u0600-\u06FF]", out_h + out_i))
         for line in out_h.splitlines() + out_i.splitlines():
             self.assertLessEqual(len(line), 44, f"Line too wide for Termux mobile: {line!r}")
+
+    def test_v22_expansion_analyze_detect_fix_deploy_export_profile(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            proj = root / "PySample"
+            proj.mkdir()
+            (proj / "requirements.txt").write_text("", encoding="utf-8")
+            (proj / "main.py").write_text("print('hello lmn')\n", encoding="utf-8")
+
+            # analyze & detect
+            code_an, out_an = self._run("analyze", str(proj))
+            self.assertEqual(code_an, 0)
+            self.assertIn("Python Application", out_an)
+
+            code_det, out_det = self._run("detect", str(proj))
+            self.assertEqual(code_det, 0)
+            self.assertIn("Python Application", out_det)
+
+            # fix smart auto-fix with -y creates .gitignore and README.md
+            code_fix, out_fix = self._run("fix", str(proj), "-y")
+            self.assertEqual(code_fix, 0)
+            self.assertIn("Auto-fix complete", out_fix)
+            self.assertTrue((proj / ".gitignore").is_file())
+            self.assertTrue((proj / "README.md").is_file())
+
+            # deploy Python project produces release ZIP in dist/
+            code_dep, out_dep = self._run("deploy", str(proj), "-y")
+            self.assertEqual(code_dep, 0)
+            self.assertIn("Release package ready:", out_dep)
+            self.assertTrue((proj / "dist" / "PySample-release.zip").is_file())
+
+            # lmn fix <error text> preserves AI fix fallback compatibility
+            with patch("lmn_tool.ai._call_gemini", return_value="Mock AI fix suggestion") as mock_ai:
+                code_ai_fix, out_ai_fix = self._run("fix", "ImportError: no module named xyz")
+            self.assertEqual(code_ai_fix, 0)
+            self.assertIn("Mock AI fix suggestion", out_ai_fix)
+            mock_ai.assert_called_once()
+
+            # upgrade check (read-only)
+            fake_manifest = json.dumps({"version": VERSION, "script": "lmn", "sha256": "0" * 64}).encode("utf-8")
+            with (
+                patch("lmn_tool.env_transfer.fetch_update_bytes", return_value=fake_manifest),
+                patch("lmn_tool.env_transfer.fetch_latest_version", return_value=None),
+            ):
+                code_upg, out_upg = self._run("upgrade", "check")
+            self.assertEqual(code_upg, 0)
+            self.assertIn("Lmn Upgrade Check", out_upg)
+            self.assertIn("Updates Found:", out_upg)
+
+            # profile list & mobile check
+            code_pl, out_pl = self._run("profile", "list")
+            self.assertEqual(code_pl, 0)
+            self.assertIn("mobile", out_pl)
+            with (
+                patch("lmn_tool.env_transfer.inspect_package_status", return_value=(False, "", "")),
+                patch("builtins.input", return_value="n"),
+            ):
+                code_pm, out_pm = self._run("profile", "mobile")
+            self.assertEqual(code_pm, 0)
+            self.assertIn("Mobile & Android Developer", out_pm)
+
+            # export & import roundtrip
+            config_dir = root / "config"
+            data_dir = root / "data"
+            backups_dir = root / "backups"
+            config_dir.mkdir()
+            (config_dir / "config.json").write_text('{"ai_model": "gemini-test"}\n', encoding="utf-8")
+            export_zip = backups_dir / "env_snapshot.zip"
+            with (
+                patch("lmn_tool.env_transfer.BACKUPS_DIR", backups_dir),
+                patch("lmn_tool.env_transfer.CONFIG_DIR", config_dir),
+                patch("lmn_tool.env_transfer.CONFIG_FILE", config_dir / "config.json"),
+                patch("lmn_tool.env_transfer.DATA_DIR", data_dir),
+                patch("lmn_tool.history.HISTORY_FILE", data_dir / "history.json"),
+            ):
+                code_exp, out_exp = self._run("export", str(export_zip))
+                self.assertEqual(code_exp, 0)
+                self.assertTrue(export_zip.is_file())
+                self.assertIn("Exported environment snapshot", out_exp)
+
+                (config_dir / "config.json").unlink()
+                code_imp, out_imp = self._run("import", str(export_zip), "-y")
+                self.assertEqual(code_imp, 0)
+                self.assertIn("Imported", out_imp)
+                self.assertTrue((config_dir / "config.json").is_file())
+
+            # find shows sizes & status shows Issues
+            code_find, out_find = self._run("find", "version.json")
+            self.assertEqual(code_find, 0)
+            self.assertIn("version.json", out_find)
+            self.assertRegex(out_find, r"\(\d+\.\d+ [KMGT]?B\)")
+
+            code_st, out_st = self._run("status")
+            self.assertEqual(code_st, 0)
+            self.assertIn("Issues", out_st)
 
     def test_self_test_passes(self) -> None:
         code, out = self._run("self-test")
