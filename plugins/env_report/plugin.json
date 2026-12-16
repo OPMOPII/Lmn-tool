@@ -12,7 +12,26 @@
       "name": "env-report",
       "description": "Print structured local environment summary",
       "usage": "env-report [--json]",
-      "handler": "run"
+      "handler": "run",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "json": {
+            "type": "boolean",
+            "description": "Return structured JSON output from env-report."
+          }
+        },
+        "additionalProperties": false
+      },
+      "outputSchema": {
+        "type": "object",
+        "properties": {
+          "plugin": { "type": "string" },
+          "exit_code": { "type": "integer" },
+          "data": { "type": "object" },
+          "output": { "type": "string" }
+        }
+      }
     }
   ],
   "permissions": [

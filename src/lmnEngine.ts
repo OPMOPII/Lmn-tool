@@ -292,11 +292,13 @@ const HELP_SECTIONS: Record<string, HelpSection> = {
   mcp: {
     label: 'MCP Server',
     commands: [
-      ['mcp start [--stdio]', 'Start MCP server (HTTP or stdio)'],
+      ['mcp start [--remote|--stdio]', 'Start MCP server (local, remote, stdio)'],
       ['mcp stop', 'Stop background MCP server'],
       ['mcp restart', 'Restart background MCP server'],
-      ['mcp status [--json]', 'Show MCP daemon state and endpoint'],
+      ['mcp status [--json]', 'Show MCP mode, TLS & endpoint'],
       ['mcp tools [--json]', 'List all registered MCP tools'],
+      ['mcp token create <name>', 'Issue Bearer token for remote MCP'],
+      ['mcp token list|rotate|revoke', 'Manage MCP authentication tokens'],
     ],
   },
   project: {
@@ -4490,7 +4492,8 @@ export const COMMAND_CATALOG: CommandCatalogItem[] = [
   { name: 'sandbox python', category: 'Development', usage: 'lmn sandbox python -c CODE', summary: 'Run isolated Python sandbox', defaultCommand: 'lmn sandbox python -c "print(6 * 7)"' },
   { name: 'sandbox node', category: 'Development', usage: 'lmn sandbox node -c CODE', summary: 'Run isolated Node.js sandbox', defaultCommand: 'lmn sandbox node -c "console.log(6 * 7)"' },
   { name: 'mcp tools', category: 'AI', usage: 'lmn mcp tools', summary: 'List exposed MCP Server tools', defaultCommand: 'lmn mcp tools' },
-  { name: 'mcp status', category: 'AI', usage: 'lmn mcp status', summary: 'Inspect MCP Server daemon status', defaultCommand: 'lmn mcp status' },
+  { name: 'mcp status', category: 'AI', usage: 'lmn mcp status', summary: 'Inspect MCP Server mode, TLS & status', defaultCommand: 'lmn mcp status' },
+  { name: 'mcp token', category: 'AI', usage: 'lmn mcp token list', summary: 'Manage remote MCP Bearer tokens', defaultCommand: 'lmn mcp token list' },
 
   { name: 'new', category: 'Project', usage: 'lmn new [name...]', summary: 'Interactive smart project wizard', defaultCommand: 'lmn new MyApp' },
   { name: 'analyze', category: 'Project', usage: 'lmn analyze [path]', summary: 'Detect project stack & gaps', defaultCommand: 'lmn analyze .' },

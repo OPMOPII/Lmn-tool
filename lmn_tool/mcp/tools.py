@@ -1,4 +1,4 @@
-"""MCP Tool definitions and registry exposing Lmn Tool functionality safely."""
+"""MCP Tool definitions, permission enforcement, schema validation, and plugin adaptation."""
 
 from __future__ import annotations
 
@@ -8,37 +8,24 @@ import json
 import os
 import platform
 import shutil
-from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any, Callable, Optional
+from typing import Any, Iterable, Optional
 
 from lmn_tool import VERSION
 from lmn_tool.core.config import ConfigManager
 from lmn_tool.core.logger import audit_log
 from lmn_tool.core.plugin_loader import PluginLoader
-from lmn_tool.core.security import SecurityPolicy
+from lmn_tool.core.security import SecurityPolicy, VALID_PERMISSIONS
+from lmn_tool.mcp.plugin_adapter import PluginMCPAdapter
+from lmn_tool.mcp.schema import MCPTool, validate_against_schema
 from lmn_tool.sandbox import SandboxRunner
 from lmn_tool.utils import is_termux
 
-
-@dataclass(frozen=True)
-class MCPTool:
-    name: str
-    description: str
-    input_schema: dict[str, Any]
-    handler: Callable[[dict[str, Any]], dict[str, Any]]
-    required_permissions: tuple[str, ...] = field(default_factory=tuple)
-
-    def to_mcp_schema(self) -> dict[str, Any]:
-        return {
-            "name": self.name,
-            "description": self.description,
-            "inputSchema": self.input_schema,
-        }
+SENSITIVE_PERMISSIONS: frozenset[str] = frozenset({"execute_commands", "write_files", "network"})
 
 
 class MCPToolRegistry:
-    """Registry of MCP-compatible tools backed by Lmn Tool modules."""
+    """Registry of MCP-compatible tools with strict validation, permissions, and plugin adaptation."""
 
     def __init__(
         self,
@@ -55,41 +42,214 @@ class MCPToolRegistry:
             config_manager=self.config_manager,
         )
         self.plugin_loader = plugin_loader or PluginLoader(security_policy=self.security_policy)
+        self.plugin_adapter = PluginMCPAdapter(self.plugin_loader)
+        self._builtin_tools: dict[str, MCPTool] = {}
         self._tools: dict[str, MCPTool] = {}
         self._register_builtin_tools()
+        self.sync_plugins()
 
     def register(self, tool: MCPTool) -> None:
+        self._builtin_tools[tool.name] = tool
         self._tools[tool.name] = tool
 
-    def list_tools(self) -> list[dict[str, Any]]:
+    def sync_plugins(self, *, force_refresh: bool = False) -> None:
+        merged = dict(self._builtin_tools)
+        for plugin_tool in self.plugin_adapter.build_tools(force_refresh=force_refresh):
+            if plugin_tool.name not in merged:
+                merged[plugin_tool.name] = plugin_tool
+        self._tools = merged
+
+    def list_tools(self, *, refresh_plugins: bool = False) -> list[dict[str, Any]]:
+        if refresh_plugins:
+            self.sync_plugins(force_refresh=True)
         return [self._tools[k].to_mcp_schema() for k in sorted(self._tools)]
 
     def get_tool(self, name: str) -> Optional[MCPTool]:
         return self._tools.get(name)
 
-    def call_tool(self, name: str, arguments: Optional[dict[str, Any]] = None) -> dict[str, Any]:
+    def _error_result(self, message: str, *, code: str = "tool_error") -> dict[str, Any]:
+        return {
+            "isError": True,
+            "content": [{"type": "text", "text": message}],
+            "structuredContent": {"error": message, "code": code},
+        }
+
+    def _check_permissions(
+        self,
+        tool: MCPTool,
+        granted_scopes: Optional[Iterable[str]],
+        *,
+        actor: str,
+        remote: bool,
+    ) -> Optional[str]:
+        if not tool.required_permissions:
+            return None
+
+        if granted_scopes is None:
+            if remote:
+                audit_log(
+                    "mcp_permission_denied",
+                    actor=actor,
+                    status="denied",
+                    details={"tool": tool.name, "reason": "missing_auth_scopes_remote"},
+                )
+                return "Authentication scopes required in remote mode."
+            # Local untokenized call still validates permission metadata
+            perm_check = self.security_policy.validate_permissions(tool.required_permissions)
+            if not perm_check.allowed:
+                return perm_check.reason
+            return None
+
+        granted_set = {str(s).strip() for s in granted_scopes if str(s).strip()}
+        if "admin" in granted_set or "*" in granted_set:
+            granted_set |= set(VALID_PERMISSIONS)
+
+        for req_perm in tool.required_permissions:
+            if req_perm not in VALID_PERMISSIONS:
+                return f"Tool '{tool.name}' declares invalid permission '{req_perm}'."
+            if req_perm not in granted_set:
+                audit_log(
+                    "mcp_permission_denied",
+                    actor=actor,
+                    status="denied",
+                    details={
+                        "tool": tool.name,
+                        "required": req_perm,
+                        "granted": sorted(granted_set),
+                    },
+                )
+                return f"Permission denied: token lacks required scope '{req_perm}' for '{tool.name}'."
+        return None
+
+    def _requires_approval(
+        self,
+        tool: MCPTool,
+        *,
+        approved: bool,
+        granted_scopes: Optional[Iterable[str]],
+        remote: bool,
+    ) -> bool:
+        if not tool.sensitive:
+            return False
+        if approved:
+            return False
+        if granted_scopes is not None:
+            scope_set = {str(s).strip() for s in granted_scopes}
+            if "approve_sensitive" in scope_set or "admin" in scope_set or "*" in scope_set:
+                return False
+        cfg = self.config_manager.load()
+        policy = cfg.mcp_sensitive_approval
+        if policy == "always":
+            return True
+        if policy == "remote" and remote:
+            return True
+        return False
+
+    def call_tool(
+        self,
+        name: str,
+        arguments: Optional[dict[str, Any]] = None,
+        *,
+        granted_scopes: Optional[Iterable[str]] = None,
+        approved: bool = False,
+        actor: str = "mcp",
+        remote: bool = False,
+    ) -> dict[str, Any]:
         tool = self._tools.get(name)
         if not tool:
-            return {
-                "isError": True,
-                "content": [{"type": "text", "text": f"Unknown MCP tool: {name}"}],
-            }
-        args = arguments if isinstance(arguments, dict) else {}
-        audit_log("mcp_tool_call", actor="mcp", status="started", details={"tool": name})
+            self.sync_plugins(force_refresh=True)
+            tool = self._tools.get(name)
+        if not tool:
+            return self._error_result(f"Unknown MCP tool: {name}", code="unknown_tool")
+
+        if arguments is not None and not isinstance(arguments, dict):
+            return self._error_result("Invalid arguments: expected JSON object.", code="invalid_arguments")
+
+        args = dict(arguments) if isinstance(arguments, dict) else {}
+        explicit_approved = bool(approved or args.pop("_approved", False))
+
+        # 1. Input schema validation
+        validation_err = validate_against_schema(tool.input_schema, args, path=f"{name}.arguments")
+        if validation_err:
+            audit_log(
+                "mcp_tool_validation_failed",
+                actor=actor,
+                status="denied",
+                details={"tool": name, "reason": validation_err},
+            )
+            return self._error_result(validation_err, code="validation_error")
+
+        # 2. Permission enforcement
+        perm_err = self._check_permissions(tool, granted_scopes, actor=actor, remote=remote)
+        if perm_err:
+            return self._error_result(perm_err, code="permission_denied")
+
+        # 3. Extra per-plugin permission/approval checks when invoking `lmn_run_plugin`
+        if tool.name == "lmn_run_plugin":
+            target_plugin = str(args.get("name") or "").strip()
+            manifest = self.plugin_loader.discover().get(target_plugin)
+            if manifest and granted_scopes is not None:
+                granted_set = {str(s).strip() for s in granted_scopes}
+                if "admin" in granted_set or "*" in granted_set:
+                    granted_set |= set(VALID_PERMISSIONS)
+                for p in manifest.permissions:
+                    if p not in granted_set:
+                        audit_log(
+                            "mcp_permission_denied",
+                            actor=actor,
+                            status="denied",
+                            details={"tool": name, "plugin": target_plugin, "required": p},
+                        )
+                        return self._error_result(
+                            f"Permission denied: token lacks plugin scope '{p}' for '{target_plugin}'.",
+                            code="permission_denied",
+                        )
+
+        # 4. Sensitive tool approval gate
+        if self._requires_approval(tool, approved=explicit_approved, granted_scopes=granted_scopes, remote=remote):
+            audit_log(
+                "mcp_tool_approval_required",
+                actor=actor,
+                status="denied",
+                details={"tool": name, "remote": remote},
+            )
+            return self._error_result(
+                f"Explicit approval required for sensitive tool '{name}'. "
+                "Provide header 'X-Lmn-Approved: true', params._meta.approved=true, or scope 'approve_sensitive'.",
+                code="approval_required",
+            )
+
+        audit_log(
+            "mcp_tool_call",
+            actor=actor,
+            status="started",
+            details={"tool": name, "source": tool.source, "remote": remote},
+        )
         try:
             payload = tool.handler(args)
-            audit_log("mcp_tool_call", actor="mcp", status="ok", details={"tool": name})
+            if tool.output_schema and isinstance(payload, dict) and not payload.get("error"):
+                out_err = validate_against_schema(tool.output_schema, payload, path=f"{name}.output")
+                if out_err:
+                    audit_log(
+                        "mcp_tool_output_warning",
+                        actor=actor,
+                        status="warn",
+                        details={"tool": name, "reason": out_err},
+                    )
+            audit_log(
+                "mcp_tool_call",
+                actor=actor,
+                status="error" if payload.get("error") else "ok",
+                details={"tool": name, "source": tool.source},
+            )
             return {
                 "isError": bool(payload.get("error")),
                 "content": [{"type": "text", "text": json.dumps(payload, indent=2)}],
                 "structuredContent": payload,
             }
         except Exception as exc:  # noqa: BLE001
-            audit_log("mcp_tool_call", actor="mcp", status="error", details={"tool": name, "error": str(exc)})
-            return {
-                "isError": True,
-                "content": [{"type": "text", "text": f"Tool execution error: {exc}"}],
-            }
+            audit_log("mcp_tool_call", actor=actor, status="error", details={"tool": name, "error": str(exc)})
+            return self._error_result(f"Tool execution error: {exc}", code="execution_error")
 
     def _register_builtin_tools(self) -> None:
         self.register(
@@ -132,7 +292,12 @@ class MCPToolRegistry:
                 input_schema={
                     "type": "object",
                     "properties": {
-                        "path": {"type": "string", "description": "Project path (defaults to current working directory)."},
+                        "path": {
+                            "type": "string",
+                            "minLength": 1,
+                            "maxLength": 1024,
+                            "description": "Project path (defaults to current working directory).",
+                        },
                     },
                     "additionalProperties": False,
                 },
@@ -147,7 +312,12 @@ class MCPToolRegistry:
                 input_schema={
                     "type": "object",
                     "properties": {
-                        "path": {"type": "string", "description": "Directory to scan (defaults to current directory)."},
+                        "path": {
+                            "type": "string",
+                            "minLength": 1,
+                            "maxLength": 1024,
+                            "description": "Directory to scan (defaults to current directory).",
+                        },
                     },
                     "additionalProperties": False,
                 },
@@ -162,14 +332,29 @@ class MCPToolRegistry:
                 input_schema={
                     "type": "object",
                     "properties": {
-                        "code": {"type": "string", "description": "Python source code to execute."},
-                        "timeout": {"type": "integer", "description": "Execution timeout in seconds (1-120)."},
-                        "stdin": {"type": "string", "description": "Optional stdin string."},
+                        "code": {
+                            "type": "string",
+                            "minLength": 1,
+                            "maxLength": 256000,
+                            "description": "Python source code to execute.",
+                        },
+                        "timeout": {
+                            "type": "integer",
+                            "minimum": 1,
+                            "maximum": 120,
+                            "description": "Execution timeout in seconds (1-120).",
+                        },
+                        "stdin": {
+                            "type": "string",
+                            "maxLength": 65536,
+                            "description": "Optional stdin string.",
+                        },
                     },
                     "required": ["code"],
                     "additionalProperties": False,
                 },
                 required_permissions=("run_sandbox",),
+                sensitive=True,
                 handler=self._tool_sandbox_python,
             )
         )
@@ -180,14 +365,29 @@ class MCPToolRegistry:
                 input_schema={
                     "type": "object",
                     "properties": {
-                        "code": {"type": "string", "description": "JavaScript code to execute with Node.js."},
-                        "timeout": {"type": "integer", "description": "Execution timeout in seconds (1-120)."},
-                        "stdin": {"type": "string", "description": "Optional stdin string."},
+                        "code": {
+                            "type": "string",
+                            "minLength": 1,
+                            "maxLength": 256000,
+                            "description": "JavaScript code to execute with Node.js.",
+                        },
+                        "timeout": {
+                            "type": "integer",
+                            "minimum": 1,
+                            "maximum": 120,
+                            "description": "Execution timeout in seconds (1-120).",
+                        },
+                        "stdin": {
+                            "type": "string",
+                            "maxLength": 65536,
+                            "description": "Optional stdin string.",
+                        },
                     },
                     "required": ["code"],
                     "additionalProperties": False,
                 },
                 required_permissions=("run_sandbox",),
+                sensitive=True,
                 handler=self._tool_sandbox_node,
             )
         )
@@ -207,10 +407,15 @@ class MCPToolRegistry:
                 input_schema={
                     "type": "object",
                     "properties": {
-                        "name": {"type": "string", "description": "Plugin name."},
+                        "name": {
+                            "type": "string",
+                            "minLength": 1,
+                            "maxLength": 128,
+                            "description": "Plugin name.",
+                        },
                         "args": {
                             "type": "array",
-                            "items": {"type": "string"},
+                            "items": {"type": "string", "maxLength": 512},
                             "description": "Optional list of string arguments.",
                         },
                     },
@@ -218,6 +423,7 @@ class MCPToolRegistry:
                     "additionalProperties": False,
                 },
                 required_permissions=("execute_commands",),
+                sensitive=True,
                 handler=self._tool_run_plugin,
             )
         )

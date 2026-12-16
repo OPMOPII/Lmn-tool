@@ -113,11 +113,13 @@ HELP_SECTIONS: dict[str, dict[str, object]] = {
     "mcp": {
         "label": "MCP Server",
         "commands": [
-            ("mcp start [--stdio]", "Start MCP server (HTTP or stdio)"),
+            ("mcp start [--remote|--stdio]", "Start MCP server (local, remote, stdio)"),
             ("mcp stop", "Stop background MCP server"),
             ("mcp restart", "Restart background MCP server"),
-            ("mcp status [--json]", "Show MCP daemon state and endpoint"),
+            ("mcp status [--json]", "Show MCP mode, TLS & endpoint"),
             ("mcp tools [--json]", "List all registered MCP tools"),
+            ("mcp token create <name>", "Issue Bearer token for remote MCP"),
+            ("mcp token list|rotate|revoke", "Manage MCP authentication tokens"),
         ],
     },
     "project": {
@@ -851,10 +853,21 @@ def build_parser(
     _register_system_subcommands(sys_p.add_subparsers(dest="subcommand"), include_memory_alias=True)
 
     # New v2.x platform modules: MCP & Sandbox & Python
-    mcp_p = sub.add_parser("mcp", help="MCP Server control (start, stop, restart, status, tools)")
-    mcp_p.add_argument("action", nargs="?", choices=("start", "stop", "restart", "status", "tools"), default="status")
+    mcp_p = sub.add_parser("mcp", help="MCP Server control (start, stop, restart, status, tools, token)")
+    mcp_p.add_argument("action", nargs="?", choices=("start", "stop", "restart", "status", "tools", "token"), default="status")
+    mcp_p.add_argument("subaction", nargs="?", help="Token subcommand (create, list, rotate, revoke)")
+    mcp_p.add_argument("target", nargs="?", help="Token name or ID")
     mcp_p.add_argument("--stdio", action="store_true", help="Run MCP server over stdio JSON-RPC")
-    mcp_p.add_argument("--foreground", action="store_true", help="Run MCP HTTP server in foreground")
+    mcp_p.add_argument("--foreground", action="store_true", help="Run MCP HTTP/HTTPS server in foreground")
+    mcp_p.add_argument("--local", action="store_true", help="Run in local loopback mode")
+    mcp_p.add_argument("--remote", action="store_true", help="Run in remote mode (Bearer auth + TLS/proxy required)")
+    mcp_p.add_argument("--mode", choices=("local", "remote"), help="Server mode (local or remote)")
+    mcp_p.add_argument("--behind-proxy", action="store_true", help="Trust HTTPS reverse proxy (Nginx/Cloudflare)")
+    mcp_p.add_argument("--require-auth", action="store_true", help="Require Bearer authentication even locally")
+    mcp_p.add_argument("--tls-cert", help="Path to TLS certificate PEM file")
+    mcp_p.add_argument("--tls-key", help="Path to TLS private key PEM file")
+    mcp_p.add_argument("--scopes", help="Comma-separated scopes for mcp token create")
+    mcp_p.add_argument("--days", type=int, help="Optional token expiration in days")
     mcp_p.add_argument("--host", help="Bind host (default from config)")
     mcp_p.add_argument("--port", type=int, help="Bind port (default from config)")
     mcp_p.add_argument("--json", action="store_true", help="Output JSON")

@@ -1,0 +1,14 @@
+# Cloudflare Tunnel template for exposing Lmn Tool MCP safely over HTTPS
+# 1. Authenticate: cloudflared tunnel login
+# 2. Create tunnel: cloudflared tunnel create lmn-mcp
+# 3. Route DNS:     cloudflared tunnel route dns lmn-mcp mcp.example.com
+# 4. Run Lmn MCP:   lmn mcp start --remote --behind-proxy --host 127.0.0.1 --port 8765
+# 5. Start tunnel:  cloudflared tunnel --config deploy/cloudflared.yml run
+
+tunnel: lmn-mcp
+credentials-file: /root/.cloudflared/<TUNNEL-UUID>.json
+
+ingress:
+  - hostname: mcp.example.com
+    service: http://127.0.0.1:8765
+  - service: http_status:404

@@ -1,4 +1,4 @@
-"""MCP CLI command handlers (`lmn mcp start|stop|restart|status|tools`)."""
+"""MCP CLI command handlers (`lmn mcp start|stop|restart|status|tools|token`)."""
 
 from __future__ import annotations
 
@@ -10,6 +10,84 @@ from lmn_tool.mcp import MCPServer, is_mcp_enabled
 from lmn_tool.utils import error, ok, paint, title, warn
 
 
+def _handle_token_action(args: argparse.Namespace, active_server: MCPServer) -> int:
+    subaction = (getattr(args, "subaction", None) or "list").strip().lower()
+    target = (getattr(args, "target", None) or "").strip()
+    as_json = bool(getattr(args, "json", False))
+    scopes_raw = getattr(args, "scopes", None)
+    ttl_days = getattr(args, "days", None)
+    scopes = [s.strip() for s in str(scopes_raw).split(",") if s.strip()] if scopes_raw else None
+
+    auth_mgr = active_server.auth_manager
+
+    if subaction == "list":
+        tokens = [rec.to_public_dict() for rec in auth_mgr.list_tokens()]
+        if as_json:
+            print(json.dumps({"tokens": tokens}, indent=2))
+            return 0
+        title(f"Lmn MCP Tokens ({len(tokens)})")
+        if not tokens:
+            print("  No stored tokens yet. Create one: lmn mcp token create default")
+            return 0
+        for tok in tokens:
+            state = "revoked" if tok["revoked"] else ("expired" if tok["expired"] else "active")
+            print(
+                f"  {paint(str(tok['token_id']), '32;1')}  {tok['name']}  [{state}]  "
+                f"scopes={','.join(tok['scopes'])}"  # type: ignore[arg-type]
+            )
+        return 0
+
+    if subaction == "create":
+        if not target:
+            error("Usage: lmn mcp token create <name> [--scopes s1,s2] [--days N]")
+            return 2
+        try:
+            rec, plaintext = auth_mgr.create_token(target, scopes=scopes, ttl_days=ttl_days)
+        except ValueError as exc:
+            error(str(exc))
+            return 2
+        if as_json:
+            print(json.dumps({"token": rec.to_public_dict(), "secret": plaintext}, indent=2))
+            return 0
+        ok(f"Created MCP token '{rec.name}' (ID: {rec.token_id})")
+        print(f"Scopes : {', '.join(rec.scopes)}")
+        if rec.expires_at:
+            print(f"Expires: {rec.expires_at}")
+        print(f"Token  : {plaintext}")
+        warn("Save this token now; only its SHA-256 digest is stored on disk.")
+        return 0
+
+    if subaction == "rotate":
+        if not target:
+            error("Usage: lmn mcp token rotate <id_or_name> [--days N]")
+            return 2
+        try:
+            rec, plaintext = auth_mgr.rotate_token(target, ttl_days=ttl_days)
+        except (LookupError, ValueError) as exc:
+            error(str(exc))
+            return 1
+        if as_json:
+            print(json.dumps({"token": rec.to_public_dict(), "secret": plaintext}, indent=2))
+            return 0
+        ok(f"Rotated token -> new ID {rec.token_id} ('{rec.name}')")
+        print(f"Token  : {plaintext}")
+        warn("Update remote clients with the new Bearer token.")
+        return 0
+
+    if subaction == "revoke":
+        if not target:
+            error("Usage: lmn mcp token revoke <id_or_name>")
+            return 2
+        if auth_mgr.revoke_token(target):
+            ok(f"Revoked token '{target}'.")
+            return 0
+        warn(f"No active token matched '{target}'.")
+        return 1
+
+    error("Unknown token subcommand. Use create, list, rotate, or revoke.")
+    return 2
+
+
 def cmd_mcp(args: argparse.Namespace, *, server: Optional[MCPServer] = None) -> int:
     action = getattr(args, "action", None) or "status"
     as_json = bool(getattr(args, "json", False))
@@ -18,10 +96,24 @@ def cmd_mcp(args: argparse.Namespace, *, server: Optional[MCPServer] = None) -> 
     host = getattr(args, "host", None)
     port = getattr(args, "port", None)
 
+    mode = getattr(args, "mode", None)
+    if getattr(args, "remote", False):
+        mode = "remote"
+    elif getattr(args, "local", False):
+        mode = "local"
+
+    behind_proxy = True if getattr(args, "behind_proxy", False) else None
+    require_auth = True if getattr(args, "require_auth", False) else None
+    tls_cert = getattr(args, "tls_cert", None)
+    tls_key = getattr(args, "tls_key", None)
+
     active_server = server or MCPServer()
 
+    if action == "token":
+        return _handle_token_action(args, active_server)
+
     if action == "tools":
-        tools = active_server.registry.list_tools()
+        tools = active_server.registry.list_tools(refresh_plugins=True)
         if as_json:
             print(json.dumps({"enabled": is_mcp_enabled(active_server.config_manager), "tools": tools}, indent=2))
             return 0
@@ -29,7 +121,7 @@ def cmd_mcp(args: argparse.Namespace, *, server: Optional[MCPServer] = None) -> 
         if not is_mcp_enabled(active_server.config_manager):
             warn("MCP module is currently disabled (enable: lmn config set mcp_enabled true).")
         for t in tools:
-            print(f"  {paint(t['name'], '32;1'):<22} {t['description']}")
+            print(f"  {paint(t['name'], '32;1'):<26} {t['description']}")
         return 0
 
     if action == "status":
@@ -41,12 +133,16 @@ def cmd_mcp(args: argparse.Namespace, *, server: Optional[MCPServer] = None) -> 
         print(f"Module  : {'enabled' if status.enabled else 'disabled'}")
         state_lbl = paint("running", "32;1") if status.running else paint("stopped", "33")
         print(f"State   : {state_lbl}")
+        print(f"Mode    : {status.mode} (auth={'required' if status.auth_required else 'optional'}, tls={'on' if status.tls else 'off'})")
         if status.running:
             print(f"PID     : {status.pid}")
-            print(f"Endpoint: http://{status.host}:{status.port}/mcp")
+            print(f"Endpoint: {status.endpoint}")
             print(f"Started : {status.started_at}")
         else:
-            print(f"Address : http://{status.host}:{status.port}/mcp (when started)")
+            print(f"Address : {status.endpoint} (when started)")
+        if status.behind_proxy:
+            print("Proxy   : behind HTTPS reverse proxy")
+        print(f"Tokens  : {status.active_tokens} active")
         print(f"Tools   : {status.tools_count} registered")
         return 0
 
@@ -66,14 +162,36 @@ def cmd_mcp(args: argparse.Namespace, *, server: Optional[MCPServer] = None) -> 
         if stdio:
             return active_server.serve_stdio()
         if foreground:
-            return active_server.serve_http(host=host, port=port)
+            try:
+                return active_server.serve_http(
+                    host=host,
+                    port=port,
+                    mode=mode,
+                    require_auth=require_auth,
+                    behind_proxy=behind_proxy,
+                    tls_cert=tls_cert,
+                    tls_key=tls_key,
+                )
+            except (RuntimeError, ValueError) as exc:
+                error(str(exc))
+                return 1
         try:
-            st = active_server.start_daemon(host=host, port=port)
-        except RuntimeError as exc:
+            st = active_server.start_daemon(
+                host=host,
+                port=port,
+                mode=mode,
+                require_auth=require_auth,
+                behind_proxy=behind_proxy,
+                tls_cert=tls_cert,
+                tls_key=tls_key,
+            )
+        except (RuntimeError, ValueError) as exc:
             error(str(exc))
             return 1
-        ok(f"MCP server running (PID {st.pid}) on http://{st.host}:{st.port}/mcp")
-        print(f"Health  : http://{st.host}:{st.port}/health")
+        ok(f"MCP server running (PID {st.pid}) on {st.endpoint} [{st.mode}]")
+        scheme = "https" if st.tls else "http"
+        print(f"Health  : {scheme}://{st.host}:{st.port}/health")
+        print(f"Auth    : {'Bearer token required' if st.auth_required else 'Local open (enable --require-auth to lock)'}")
         print("Stdio   : lmn mcp start --stdio")
         return 0
 
@@ -82,12 +200,20 @@ def cmd_mcp(args: argparse.Namespace, *, server: Optional[MCPServer] = None) -> 
         if stopped:
             print(msg)
         try:
-            st = active_server.start_daemon(host=host, port=port)
-        except RuntimeError as exc:
+            st = active_server.start_daemon(
+                host=host,
+                port=port,
+                mode=mode,
+                require_auth=require_auth,
+                behind_proxy=behind_proxy,
+                tls_cert=tls_cert,
+                tls_key=tls_key,
+            )
+        except (RuntimeError, ValueError) as exc:
             error(str(exc))
             return 1
-        ok(f"MCP server restarted (PID {st.pid}) on http://{st.host}:{st.port}/mcp")
+        ok(f"MCP server restarted (PID {st.pid}) on {st.endpoint} [{st.mode}]")
         return 0
 
-    error("Unknown mcp action. Use start, stop, restart, status, or tools.")
+    error("Unknown mcp action. Use start, stop, restart, status, tools, or token.")
     return 2

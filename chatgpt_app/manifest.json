@@ -1,0 +1,52 @@
+{
+  "schema_version": "1.0.0",
+  "name": "Lmn Tool Developer Platform",
+  "slug": "lmn-tool-mcp",
+  "version": "2.3.0",
+  "description": "Developer environment diagnostics, project stack analyzer, secret scanner, plugin runner, and isolated Python/Node.js sandbox exposed over MCP.",
+  "mcp": {
+    "protocolVersion": "2025-03-26",
+    "supportedProtocolVersions": ["2025-03-26", "2024-11-05"],
+    "transport": "streamable-http",
+    "localEndpoint": "http://127.0.0.1:8765/mcp",
+    "remoteEndpointTemplate": "https://<your-domain>/mcp",
+    "healthEndpoint": "/health",
+    "sessionHeader": "Mcp-Session-Id"
+  },
+  "auth": {
+    "type": "bearer",
+    "header": "Authorization",
+    "scheme": "Bearer",
+    "scopes": [
+      "system_info",
+      "read_files",
+      "git_read",
+      "run_sandbox",
+      "execute_commands",
+      "approve_sensitive"
+    ],
+    "tokenProvisionCommand": "lmn mcp token create chatgpt --scopes system_info,read_files,run_sandbox"
+  },
+  "security": {
+    "rateLimitHeader": "Retry-After",
+    "approvalHeader": "X-Lmn-Approved",
+    "sensitiveTools": [
+      "lmn_sandbox_python",
+      "lmn_sandbox_node",
+      "lmn_run_plugin"
+    ],
+    "networkIsolatedSandboxByDefault": true
+  },
+  "tools": [
+    "lmn_system_info",
+    "lmn_doctor",
+    "lmn_list_packages",
+    "lmn_analyze_project",
+    "lmn_security_scan",
+    "lmn_sandbox_python",
+    "lmn_sandbox_node",
+    "lmn_list_plugins",
+    "lmn_run_plugin",
+    "lmn_plugin_*"
+  ]
+}

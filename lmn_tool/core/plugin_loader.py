@@ -29,6 +29,9 @@ class PluginCommandSpec:
     description: str = ""
     usage: str = ""
     handler: str = "run"
+    input_schema: Optional[dict[str, Any]] = None
+    output_schema: Optional[dict[str, Any]] = None
+    sensitive: bool = False
 
 
 @dataclass
@@ -43,6 +46,8 @@ class PluginManifest:
     plugin_dir: Path
     format: str  # "folder" or "file"
     builtin: bool
+    input_schema: Optional[dict[str, Any]] = None
+    output_schema: Optional[dict[str, Any]] = None
     valid: bool = True
     validation_errors: list[str] = field(default_factory=list)
 
@@ -57,6 +62,8 @@ class PluginManifest:
                     "description": c.description,
                     "usage": c.usage or c.name,
                     "handler": c.handler,
+                    **({"inputSchema": c.input_schema} if c.input_schema else {}),
+                    **({"outputSchema": c.output_schema} if c.output_schema else {}),
                 }
                 for c in self.commands
             ],
@@ -65,6 +72,8 @@ class PluginManifest:
             "entrypoint": str(self.entrypoint),
             "format": self.format,
             "builtin": self.builtin,
+            **({"inputSchema": self.input_schema} if self.input_schema else {}),
+            **({"outputSchema": self.output_schema} if self.output_schema else {}),
             "valid": self.valid,
             "validation_errors": list(self.validation_errors),
         }
@@ -85,23 +94,33 @@ def _parse_commands_field(raw_commands: Any, fallback_name: str, fallback_desc: 
             if isinstance(item, str) and item.strip():
                 specs.append(PluginCommandSpec(name=item.strip(), description=fallback_desc, handler="run"))
             elif isinstance(item, dict) and item.get("name"):
+                in_schema = item.get("inputSchema") or item.get("input_schema")
+                out_schema = item.get("outputSchema") or item.get("output_schema")
                 specs.append(
                     PluginCommandSpec(
                         name=str(item["name"]).strip(),
                         description=str(item.get("description") or fallback_desc),
                         usage=str(item.get("usage") or item["name"]).strip(),
                         handler=str(item.get("handler") or "run").strip(),
+                        input_schema=dict(in_schema) if isinstance(in_schema, dict) else None,
+                        output_schema=dict(out_schema) if isinstance(out_schema, dict) else None,
+                        sensitive=bool(item.get("sensitive", False)),
                     )
                 )
     elif isinstance(raw_commands, dict):
         for cmd_name, meta in raw_commands.items():
             if isinstance(meta, dict):
+                in_schema = meta.get("inputSchema") or meta.get("input_schema")
+                out_schema = meta.get("outputSchema") or meta.get("output_schema")
                 specs.append(
                     PluginCommandSpec(
                         name=str(cmd_name).strip(),
                         description=str(meta.get("description") or fallback_desc),
                         usage=str(meta.get("usage") or cmd_name).strip(),
                         handler=str(meta.get("handler") or "run").strip(),
+                        input_schema=dict(in_schema) if isinstance(in_schema, dict) else None,
+                        output_schema=dict(out_schema) if isinstance(out_schema, dict) else None,
+                        sensitive=bool(meta.get("sensitive", False)),
                     )
                 )
             else:
@@ -168,6 +187,8 @@ class PluginLoader:
         plugin_dir: Path,
         fmt: str,
         builtin: bool,
+        input_schema: Optional[dict[str, Any]] = None,
+        output_schema: Optional[dict[str, Any]] = None,
     ) -> PluginManifest:
         errors: list[str] = []
         if not name:
@@ -203,6 +224,8 @@ class PluginLoader:
             plugin_dir=plugin_dir,
             format=fmt,
             builtin=builtin,
+            input_schema=input_schema,
+            output_schema=output_schema,
             valid=len(errors) == 0,
             validation_errors=errors,
         )
@@ -218,6 +241,8 @@ class PluginLoader:
         description = "Lmn Tool plugin"
         permissions: list[str] = []
         raw_commands: Any = None
+        input_schema: Optional[dict[str, Any]] = None
+        output_schema: Optional[dict[str, Any]] = None
         entry_rel = "main.py" if (subdir / "main.py").is_file() else "__init__.py"
 
         if manifest_file.is_file():
@@ -235,6 +260,12 @@ class PluginLoader:
                 if isinstance(raw_perms, list):
                     permissions = [str(p).strip() for p in raw_perms if str(p).strip()]
                 raw_commands = data.get("commands")
+                raw_in_schema = data.get("inputSchema") or data.get("input_schema")
+                raw_out_schema = data.get("outputSchema") or data.get("output_schema")
+                if isinstance(raw_in_schema, dict):
+                    input_schema = dict(raw_in_schema)
+                if isinstance(raw_out_schema, dict):
+                    output_schema = dict(raw_out_schema)
                 if data.get("entrypoint"):
                     entry_rel = str(data["entrypoint"])
                 elif metadata.get("entrypoint"):
@@ -270,6 +301,12 @@ class PluginLoader:
                 if isinstance(raw_perms, (list, tuple)):
                     permissions = [str(p).strip() for p in raw_perms if str(p).strip()]
                 raw_commands = ast_meta.get("PLUGIN_COMMANDS")
+                raw_in_schema = ast_meta.get("PLUGIN_INPUT_SCHEMA")
+                raw_out_schema = ast_meta.get("PLUGIN_OUTPUT_SCHEMA")
+                if isinstance(raw_in_schema, dict):
+                    input_schema = dict(raw_in_schema)
+                if isinstance(raw_out_schema, dict):
+                    output_schema = dict(raw_out_schema)
             except (OSError, SyntaxError, UnicodeDecodeError) as exc:
                 return PluginManifest(
                     name=name,
@@ -301,6 +338,8 @@ class PluginLoader:
             plugin_dir=subdir,
             fmt="folder",
             builtin=builtin,
+            input_schema=input_schema,
+            output_schema=output_schema,
         )
 
     def _load_file_plugin(self, py_file: Path, builtin: bool) -> Optional[PluginManifest]:
@@ -333,6 +372,8 @@ class PluginLoader:
             if isinstance(raw_perms, (list, tuple))
             else []
         )
+        raw_in = ast_meta.get("PLUGIN_INPUT_SCHEMA")
+        raw_out = ast_meta.get("PLUGIN_OUTPUT_SCHEMA")
         commands = _parse_commands_field(ast_meta.get("PLUGIN_COMMANDS"), name, description)
         return self._validate_manifest(
             name=name,
@@ -345,6 +386,8 @@ class PluginLoader:
             plugin_dir=py_file.parent,
             fmt="file",
             builtin=builtin,
+            input_schema=dict(raw_in) if isinstance(raw_in, dict) else None,
+            output_schema=dict(raw_out) if isinstance(raw_out, dict) else None,
         )
 
     def discover(self, *, force_refresh: bool = False) -> dict[str, PluginManifest]:

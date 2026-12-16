@@ -22,6 +22,14 @@ class LmnConfig:
     mcp_enabled: bool = True
     mcp_host: str = "127.0.0.1"
     mcp_port: int = 8765
+    mcp_mode: str = "local"
+    mcp_require_auth: bool = False
+    mcp_behind_proxy: bool = False
+    mcp_tls_cert: str = ""
+    mcp_tls_key: str = ""
+    mcp_rate_limit_rpm: int = 60
+    mcp_sensitive_approval: str = "remote"
+    mcp_cors_origins: list[str] = field(default_factory=list)
     sandbox_timeout: int = 10
     sandbox_allow_network: bool = False
     strict_plugin_permissions: bool = True
@@ -39,6 +47,14 @@ class LmnConfig:
             "mcp_enabled",
             "mcp_host",
             "mcp_port",
+            "mcp_mode",
+            "mcp_require_auth",
+            "mcp_behind_proxy",
+            "mcp_tls_cert",
+            "mcp_tls_key",
+            "mcp_rate_limit_rpm",
+            "mcp_sensitive_approval",
+            "mcp_cors_origins",
             "sandbox_timeout",
             "sandbox_allow_network",
             "strict_plugin_permissions",
@@ -47,6 +63,12 @@ class LmnConfig:
         extra = {k: v for k, v in raw.items() if k not in known_fields}
         allowed_raw = raw.get("allowed_dangerous_commands")
         allowed_cmds = [str(item) for item in allowed_raw] if isinstance(allowed_raw, list) else []
+        cors_raw = raw.get("mcp_cors_origins")
+        cors_origins = [str(item).strip() for item in cors_raw if str(item).strip()] if isinstance(cors_raw, list) else []
+        raw_mode = str(raw.get("mcp_mode", "local")).strip().lower()
+        mcp_mode = raw_mode if raw_mode in {"local", "remote"} else "local"
+        raw_approval = str(raw.get("mcp_sensitive_approval", "remote")).strip().lower()
+        sensitive_approval = raw_approval if raw_approval in {"always", "remote", "never"} else "remote"
         return cls(
             projects_dir=str(raw.get("projects_dir", str(PROJECTS_DIR))),
             default_branch=str(raw.get("default_branch", "main")),
@@ -56,6 +78,14 @@ class LmnConfig:
             mcp_enabled=bool(raw.get("mcp_enabled", True)),
             mcp_host=str(raw.get("mcp_host", "127.0.0.1")),
             mcp_port=int(raw.get("mcp_port", 8765)),
+            mcp_mode=mcp_mode,
+            mcp_require_auth=bool(raw.get("mcp_require_auth", False)),
+            mcp_behind_proxy=bool(raw.get("mcp_behind_proxy", False)),
+            mcp_tls_cert=str(raw.get("mcp_tls_cert", "")),
+            mcp_tls_key=str(raw.get("mcp_tls_key", "")),
+            mcp_rate_limit_rpm=max(5, min(6000, int(raw.get("mcp_rate_limit_rpm", 60)))),
+            mcp_sensitive_approval=sensitive_approval,
+            mcp_cors_origins=cors_origins,
             sandbox_timeout=max(1, min(120, int(raw.get("sandbox_timeout", 10)))),
             sandbox_allow_network=bool(raw.get("sandbox_allow_network", False)),
             strict_plugin_permissions=bool(raw.get("strict_plugin_permissions", True)),
@@ -99,11 +129,19 @@ class ConfigManager:
 
     def set(self, key: str, raw_value: str) -> LmnConfig:
         data = self.load().to_dict()
-        if key in {"color", "mcp_enabled", "sandbox_allow_network", "strict_plugin_permissions"}:
+        bool_keys = {
+            "color",
+            "mcp_enabled",
+            "mcp_require_auth",
+            "mcp_behind_proxy",
+            "sandbox_allow_network",
+            "strict_plugin_permissions",
+        }
+        if key in bool_keys:
             data[key] = raw_value.lower() in {"1", "true", "yes", "on"}
-        elif key in {"mcp_port", "sandbox_timeout"}:
+        elif key in {"mcp_port", "sandbox_timeout", "mcp_rate_limit_rpm"}:
             data[key] = int(raw_value)
-        elif key == "allowed_dangerous_commands":
+        elif key in {"allowed_dangerous_commands", "mcp_cors_origins"}:
             data[key] = [p.strip() for p in raw_value.split(",") if p.strip()]
         else:
             data[key] = raw_value

@@ -275,8 +275,66 @@ class SandboxRunner:
             env["TMP"] = str(tmp_path)
             env["LMN_SANDBOX"] = "1"
             env["LMN_SANDBOX_ID"] = exec_id
+            env["LMN_SANDBOX_NETWORK"] = "1" if cfg.allow_network else "0"
 
-            cmd = [*cmd_prefix, str(script_path), *(args or [])]
+            if not cfg.allow_network and runtime == "python":
+                prelude_path = tmp_path / "_lmn_py_prelude.py"
+                prelude_path.write_text(
+                    "import runpy, socket, sys\n"
+                    "def _blocked_net(*_args, **_kwargs):\n"
+                    "    raise PermissionError('Network access is disabled in Lmn Sandbox.')\n"
+                    "class _BlockedSocket:\n"
+                    "    def __init__(self, *args, **kwargs):\n"
+                    "        _blocked_net()\n"
+                    "socket.socket = _BlockedSocket\n"
+                    "socket.create_connection = _blocked_net\n"
+                    "if hasattr(socket, 'socketpair'):\n"
+                    "    socket.socketpair = _blocked_net\n"
+                    "target = sys.argv[1]\n"
+                    "sys.argv = [target, *sys.argv[2:]]\n"
+                    "runpy.run_path(target, run_name='__main__')\n",
+                    encoding="utf-8",
+                )
+                cmd = [*cmd_prefix, str(prelude_path), str(script_path), *(args or [])]
+                logs.append("network=blocked")
+            elif not cfg.allow_network and runtime == "node":
+                prelude_cjs = tmp_path / "_lmn_node_prelude.cjs"
+                prelude_cjs.write_text(
+                    "'use strict';\n"
+                    "const mod = require('module');\n"
+                    "const net = require('net');\n"
+                    "const tls = require('tls');\n"
+                    "const http = require('http');\n"
+                    "const https = require('https');\n"
+                    "const dgram = require('dgram');\n"
+                    "function blocked() {\n"
+                    "  const err = new Error('Network access is disabled in Lmn Sandbox.');\n"
+                    "  err.code = 'ERR_SANDBOX_NETWORK_BLOCKED';\n"
+                    "  throw err;\n"
+                    "}\n"
+                    "net.Socket.prototype.connect = blocked;\n"
+                    "net.connect = blocked;\n"
+                    "net.createConnection = blocked;\n"
+                    "tls.connect = blocked;\n"
+                    "http.request = blocked;\n"
+                    "http.get = blocked;\n"
+                    "https.request = blocked;\n"
+                    "https.get = blocked;\n"
+                    "dgram.createSocket = blocked;\n"
+                    "if (typeof mod.syncBuiltinESMExports === 'function') {\n"
+                    "  mod.syncBuiltinESMExports();\n"
+                    "}\n"
+                    "if (typeof globalThis.fetch === 'function') {\n"
+                    "  globalThis.fetch = async () => blocked();\n"
+                    "}\n",
+                    encoding="utf-8",
+                )
+                cmd = [*cmd_prefix, "-r", str(prelude_cjs), str(script_path), *(args or [])]
+                logs.append("network=blocked")
+            else:
+                cmd = [*cmd_prefix, str(script_path), *(args or [])]
+                logs.append("network=allowed" if cfg.allow_network else "network=blocked")
+
             logs.append(f"isolated_dir={tmp_path.name}")
             started = time.monotonic()
 
