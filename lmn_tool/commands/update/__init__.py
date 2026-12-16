@@ -58,28 +58,39 @@ def _is_safe_relpath(rel_path: str) -> bool:
 
 
 def fetch_update_bytes(rel_path: str, max_bytes: int = MAX_UPDATE_FILE_SIZE) -> bytes:
-    """Fetch a repository file safely from GitHub raw content with CDN cache-busting."""
+    """Fetch a repository file safely from GitHub raw content with CDN cache-busting and retries."""
     if not _is_safe_relpath(rel_path):
         raise ValueError(f"Unsafe update file path: {rel_path}")
-    cb = int(time.time())
-    url = f"https://raw.githubusercontent.com/{UPDATE_REPO}/{UPDATE_BRANCH}/{rel_path}?cb={cb}"
-    request = urllib.request.Request(
-        url,
-        headers={
-            "User-Agent": f"lmn-tool/{VERSION}",
-            "Accept": "text/plain, application/json",
-            "Cache-Control": "no-cache, no-store, max-age=0",
-            "Pragma": "no-cache",
-        },
-    )
-    with urllib.request.urlopen(request, timeout=UPDATE_TIMEOUT) as response:
-        final_url = urllib.parse.urlparse(response.geturl())
-        if final_url.scheme != "https" or final_url.hostname != "raw.githubusercontent.com":
-            raise ValueError("Update server redirected to an untrusted host.")
-        data = response.read(max_bytes + 1)
-    if len(data) > max_bytes:
-        raise ValueError(f"Remote {rel_path} exceeds maximum allowed size.")
-    return data
+    last_exc: Optional[Exception] = None
+    for attempt in range(3):
+        cb = int(time.time())
+        url = f"https://raw.githubusercontent.com/{UPDATE_REPO}/{UPDATE_BRANCH}/{rel_path}?cb={cb}"
+        request = urllib.request.Request(
+            url,
+            headers={
+                "User-Agent": f"lmn-tool/{VERSION}",
+                "Accept": "text/plain, application/json",
+                "Cache-Control": "no-cache, no-store, max-age=0",
+                "Pragma": "no-cache",
+            },
+        )
+        try:
+            with urllib.request.urlopen(request, timeout=UPDATE_TIMEOUT) as response:
+                final_url = urllib.parse.urlparse(response.geturl())
+                if final_url.scheme != "https" or final_url.hostname != "raw.githubusercontent.com":
+                    raise ValueError("Update server redirected to an untrusted host.")
+                data = response.read(max_bytes + 1)
+            if len(data) > max_bytes:
+                raise ValueError(f"Remote {rel_path} exceeds maximum allowed size.")
+            return data
+        except (urllib.error.URLError, TimeoutError, OSError) as exc:
+            last_exc = exc
+            if isinstance(exc, urllib.error.HTTPError) and 400 <= exc.code < 500 and exc.code != 429:
+                raise
+            if attempt < 2:
+                time.sleep(0.4 * (attempt + 1))
+    assert last_exc is not None
+    raise last_exc
 
 
 def _resolve_fetch_update_bytes():
@@ -208,7 +219,7 @@ def _update_plugins(args: argparse.Namespace) -> int:
 
     print("Checking GitHub plugin manifest...")
     try:
-        manifest_bytes = fetcher("version.json", max_bytes=128_000)
+        manifest_bytes = fetcher("version.json", max_bytes=512_000)
         manifest = json.loads(manifest_bytes.decode("utf-8"))
         files = manifest.get("files") if isinstance(manifest, dict) else None
         if not isinstance(files, dict):
@@ -303,7 +314,7 @@ def _update_core(args: argparse.Namespace) -> int:
     check_only = bool(getattr(args, "check", False))
 
     try:
-        manifest_bytes = fetcher("version.json", max_bytes=128_000)
+        manifest_bytes = fetcher("version.json", max_bytes=512_000)
         manifest = json.loads(manifest_bytes.decode("utf-8"))
         if not isinstance(manifest, dict):
             raise ValueError("The update manifest must be a JSON object.")
@@ -462,7 +473,7 @@ def cmd_all_update(args: argparse.Namespace) -> int:
     lmn_has_update = False
     print("Checking Lmn Tool release...")
     try:
-        manifest_bytes = fetcher("version.json", max_bytes=128_000)
+        manifest_bytes = fetcher("version.json", max_bytes=512_000)
         manifest = json.loads(manifest_bytes.decode("utf-8"))
         remote_ver = str(manifest.get("version", "")).strip()
         if remote_ver:

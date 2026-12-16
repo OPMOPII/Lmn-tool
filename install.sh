@@ -33,16 +33,24 @@ install_dir = Path(install_dir_str)
 cb = int(time.time())
 
 def fetch(rel: str) -> bytes:
-    req = urllib.request.Request(
-        f"{raw_base}/{rel}?cb={cb}",
-        headers={
-            "User-Agent": "lmn-installer",
-            "Cache-Control": "no-cache, no-store, max-age=0",
-            "Pragma": "no-cache",
-        },
-    )
-    with urllib.request.urlopen(req, timeout=20) as resp:
-        return resp.read()
+    last_exc = None
+    for attempt in range(3):
+        req = urllib.request.Request(
+            f"{raw_base}/{rel}?cb={int(time.time())}",
+            headers={
+                "User-Agent": "lmn-installer",
+                "Cache-Control": "no-cache, no-store, max-age=0",
+                "Pragma": "no-cache",
+            },
+        )
+        try:
+            with urllib.request.urlopen(req, timeout=20) as resp:
+                return resp.read()
+        except Exception as exc:
+            last_exc = exc
+            if attempt < 2:
+                time.sleep(0.4 * (attempt + 1))
+    raise last_exc
 
 manifest = json.loads(fetch("version.json").decode("utf-8"))
 files = dict(manifest.get("files") or {})

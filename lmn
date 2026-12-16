@@ -18,7 +18,7 @@ import urllib.request
 from pathlib import Path
 from typing import Optional, Sequence
 
-VERSION = "2.3.0"
+VERSION = "2.4.0"
 APP_NAME = "Lmn Tool"
 UPDATE_REPO = "OPMOPII/Lmn-tool"
 UPDATE_BRANCH = "main"
@@ -49,22 +49,32 @@ def _is_safe_relpath(rel_path: str) -> bool:
 def _fetch_raw(rel_path: str, *, cache_bust: bool = False) -> bytes:
     if not _is_safe_relpath(rel_path):
         raise ValueError(f"Unsafe path: {rel_path}")
-    url = f"https://raw.githubusercontent.com/{UPDATE_REPO}/{UPDATE_BRANCH}/{rel_path}"
-    if cache_bust:
-        url = f"{url}?cb={int(time.time())}"
-    req = urllib.request.Request(
-        url,
-        headers={
-            "User-Agent": f"lmn-tool/{VERSION}",
-            "Cache-Control": "no-cache, no-store, max-age=0",
-            "Pragma": "no-cache",
-        },
-    )
-    with urllib.request.urlopen(req, timeout=20) as resp:
-        parsed = urllib.parse.urlparse(resp.geturl())
-        if parsed.scheme != "https" or parsed.hostname != "raw.githubusercontent.com":
-            raise ValueError("Redirected to untrusted host.")
-        return resp.read(1_000_001)
+    base_url = f"https://raw.githubusercontent.com/{UPDATE_REPO}/{UPDATE_BRANCH}/{rel_path}"
+    last_exc: Optional[Exception] = None
+    for attempt in range(3):
+        url = f"{base_url}?cb={int(time.time())}" if cache_bust else base_url
+        req = urllib.request.Request(
+            url,
+            headers={
+                "User-Agent": f"lmn-tool/{VERSION}",
+                "Cache-Control": "no-cache, no-store, max-age=0",
+                "Pragma": "no-cache",
+            },
+        )
+        try:
+            with urllib.request.urlopen(req, timeout=20) as resp:
+                parsed = urllib.parse.urlparse(resp.geturl())
+                if parsed.scheme != "https" or parsed.hostname != "raw.githubusercontent.com":
+                    raise ValueError("Redirected to untrusted host.")
+                return resp.read(1_000_001)
+        except (urllib.error.URLError, TimeoutError, OSError) as exc:
+            last_exc = exc
+            if isinstance(exc, urllib.error.HTTPError) and 400 <= exc.code < 500 and exc.code != 429:
+                raise
+            if attempt < 2:
+                time.sleep(0.4 * (attempt + 1))
+    assert last_exc is not None
+    raise last_exc
 
 
 def _atomic_write_bytes(dest: Path, payload: bytes, *, executable: bool = False) -> None:
@@ -100,7 +110,9 @@ def _bootstrap_package() -> Path:
         is_plugin = rel_str.startswith("plugins/") and (rel_str.endswith(".py") or rel_str.endswith(".json"))
         is_pkg = rel_str.startswith("packages/") and rel_str.endswith(".json")
         is_tpl = rel_str.startswith("templates/") and rel_str.endswith(".json")
-        if not (is_entry or is_mod or is_plugin or is_pkg or is_tpl):
+        is_app = rel_str.startswith("chatgpt_app/") and (rel_str.endswith(".json") or rel_str.endswith(".md"))
+        is_deploy = rel_str.startswith("deploy/") and (rel_str.endswith(".conf") or rel_str.endswith(".yml"))
+        if not (is_entry or is_mod or is_plugin or is_pkg or is_tpl or is_app or is_deploy):
             continue
         sha_str = str(expected_sha).lower()
         if not _is_safe_relpath(rel_str) or not re.fullmatch(r"[0-9a-f]{64}", sha_str):
@@ -110,7 +122,7 @@ def _bootstrap_package() -> Path:
             raise ValueError(f"SHA-256 verification failed for {rel_str}")
         if is_entry or rel_str.endswith(".py"):
             compile(payload.decode("utf-8"), rel_str, "exec")
-        else:
+        elif rel_str.endswith(".json"):
             json.loads(payload.decode("utf-8"))
         staged[rel_str] = payload
 
@@ -148,6 +160,9 @@ def _ensure_package_ready() -> Path:
                 "lmn_tool/main.py",
                 "lmn_tool/core/cli.py",
                 "lmn_tool/mcp/server.py",
+                "lmn_tool/mcp/auth.py",
+                "lmn_tool/mcp/plugin_adapter.py",
+                "lmn_tool/mcp/schema.py",
                 "lmn_tool/sandbox/runner.py",
             )
         )

@@ -9,7 +9,7 @@ import { generateAiText } from './geminiService.ts';
 
 const execFileAsync = promisify(execFile);
 
-export const VERSION = '2.3.0';
+export const VERSION = '2.4.0';
 export const APP_NAME = 'Lmn Tool';
 export const UPDATE_REPO = 'OPMOPII/Lmn-tool';
 export const UPDATE_BRANCH = 'main';

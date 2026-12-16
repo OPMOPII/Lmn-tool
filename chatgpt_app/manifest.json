@@ -2,7 +2,7 @@
   "schema_version": "1.0.0",
   "name": "Lmn Tool Developer Platform",
   "slug": "lmn-tool-mcp",
-  "version": "2.3.0",
+  "version": "2.4.0",
   "description": "Developer environment diagnostics, project stack analyzer, secret scanner, plugin runner, and isolated Python/Node.js sandbox exposed over MCP.",
   "mcp": {
     "protocolVersion": "2025-03-26",
