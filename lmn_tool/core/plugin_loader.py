@@ -13,9 +13,13 @@ from typing import Any, Optional
 
 from lmn_tool.core.logger import audit_log, get_logger
 from lmn_tool.core.security import SecurityPolicy
-from lmn_tool.utils import DATA_DIR
+from lmn_tool.utils import CONFIG_DIR, DATA_DIR
 
 USER_PLUGINS_DIR = DATA_DIR / "plugins"
+PLUGIN_CONFIG_FILE = CONFIG_DIR / "plugin_config.json"
+SUPPORTED_PLUGIN_HOOKS: frozenset[str] = frozenset(
+    {"on_startup", "on_doctor", "before_command", "after_command"}
+)
 logger = get_logger("lmn_tool.plugins")
 
 
@@ -48,6 +52,9 @@ class PluginManifest:
     builtin: bool
     input_schema: Optional[dict[str, Any]] = None
     output_schema: Optional[dict[str, Any]] = None
+    hooks: dict[str, str] = field(default_factory=dict)
+    config: dict[str, Any] = field(default_factory=dict)
+    mcp_tools: Any = True
     valid: bool = True
     validation_errors: list[str] = field(default_factory=list)
 
@@ -74,6 +81,9 @@ class PluginManifest:
             "builtin": self.builtin,
             **({"inputSchema": self.input_schema} if self.input_schema else {}),
             **({"outputSchema": self.output_schema} if self.output_schema else {}),
+            **({"hooks": dict(self.hooks)} if self.hooks else {}),
+            **({"config": dict(self.config)} if self.config else {}),
+            "mcp_tools": self.mcp_tools,
             "valid": self.valid,
             "validation_errors": list(self.validation_errors),
         }
@@ -85,6 +95,7 @@ class PluginContext:
     plugin_dir: Path
     permissions: tuple[str, ...]
     security_policy: SecurityPolicy
+    config: dict[str, Any] = field(default_factory=dict)
 
 
 def _parse_commands_field(raw_commands: Any, fallback_name: str, fallback_desc: str) -> list[PluginCommandSpec]:
@@ -160,9 +171,11 @@ class PluginLoader:
         self,
         security_policy: Optional[SecurityPolicy] = None,
         plugin_dirs: Optional[list[Path]] = None,
+        plugin_config_file: Path = PLUGIN_CONFIG_FILE,
     ) -> None:
         self.security_policy = security_policy or SecurityPolicy()
         self.plugin_dirs = plugin_dirs
+        self.plugin_config_file = plugin_config_file
         self._cache: Optional[dict[str, PluginManifest]] = None
 
     def get_search_dirs(self) -> list[tuple[Path, bool]]:
@@ -189,6 +202,9 @@ class PluginLoader:
         builtin: bool,
         input_schema: Optional[dict[str, Any]] = None,
         output_schema: Optional[dict[str, Any]] = None,
+        hooks: Optional[dict[str, str]] = None,
+        config: Optional[dict[str, Any]] = None,
+        mcp_tools: Any = True,
     ) -> PluginManifest:
         errors: list[str] = []
         if not name:
@@ -201,6 +217,16 @@ class PluginLoader:
         perm_res = self.security_policy.validate_permissions(permissions)
         if not perm_res.allowed:
             errors.append(perm_res.reason)
+
+        clean_hooks: dict[str, str] = {}
+        if hooks:
+            for hook_key, handler_name in hooks.items():
+                hk = str(hook_key).strip()
+                hv = str(handler_name).strip()
+                if hk not in SUPPORTED_PLUGIN_HOOKS:
+                    errors.append(f"Unsupported plugin hook '{hk}'.")
+                elif hv:
+                    clean_hooks[hk] = hv
 
         if entrypoint.is_file() and not errors:
             try:
@@ -226,6 +252,9 @@ class PluginLoader:
             builtin=builtin,
             input_schema=input_schema,
             output_schema=output_schema,
+            hooks=clean_hooks,
+            config=dict(config) if isinstance(config, dict) else {},
+            mcp_tools=mcp_tools if mcp_tools is not None else True,
             valid=len(errors) == 0,
             validation_errors=errors,
         )
@@ -244,6 +273,10 @@ class PluginLoader:
         input_schema: Optional[dict[str, Any]] = None
         output_schema: Optional[dict[str, Any]] = None
         entry_rel = "main.py" if (subdir / "main.py").is_file() else "__init__.py"
+
+        hooks: dict[str, str] = {}
+        config: dict[str, Any] = {}
+        mcp_tools: Any = True
 
         if manifest_file.is_file():
             try:
@@ -266,6 +299,14 @@ class PluginLoader:
                     input_schema = dict(raw_in_schema)
                 if isinstance(raw_out_schema, dict):
                     output_schema = dict(raw_out_schema)
+                if isinstance(data.get("hooks"), dict):
+                    hooks = {str(k): str(v) for k, v in data["hooks"].items()}
+                if isinstance(data.get("config"), dict):
+                    config = dict(data["config"])
+                if "mcp_tools" in data:
+                    mcp_tools = data["mcp_tools"]
+                elif isinstance(data.get("mcp"), dict) and "export" in data["mcp"]:
+                    mcp_tools = bool(data["mcp"]["export"])
                 if data.get("entrypoint"):
                     entry_rel = str(data["entrypoint"])
                 elif metadata.get("entrypoint"):
@@ -307,6 +348,12 @@ class PluginLoader:
                     input_schema = dict(raw_in_schema)
                 if isinstance(raw_out_schema, dict):
                     output_schema = dict(raw_out_schema)
+                if isinstance(ast_meta.get("PLUGIN_HOOKS"), dict):
+                    hooks = {str(k): str(v) for k, v in ast_meta["PLUGIN_HOOKS"].items()}
+                if isinstance(ast_meta.get("PLUGIN_CONFIG"), dict):
+                    config = dict(ast_meta["PLUGIN_CONFIG"])
+                if "PLUGIN_MCP_TOOLS" in ast_meta:
+                    mcp_tools = ast_meta["PLUGIN_MCP_TOOLS"]
             except (OSError, SyntaxError, UnicodeDecodeError) as exc:
                 return PluginManifest(
                     name=name,
@@ -340,6 +387,9 @@ class PluginLoader:
             builtin=builtin,
             input_schema=input_schema,
             output_schema=output_schema,
+            hooks=hooks,
+            config=config,
+            mcp_tools=mcp_tools,
         )
 
     def _load_file_plugin(self, py_file: Path, builtin: bool) -> Optional[PluginManifest]:
@@ -374,6 +424,9 @@ class PluginLoader:
         )
         raw_in = ast_meta.get("PLUGIN_INPUT_SCHEMA")
         raw_out = ast_meta.get("PLUGIN_OUTPUT_SCHEMA")
+        raw_hooks = ast_meta.get("PLUGIN_HOOKS")
+        raw_cfg = ast_meta.get("PLUGIN_CONFIG")
+        mcp_tools = ast_meta.get("PLUGIN_MCP_TOOLS", True)
         commands = _parse_commands_field(ast_meta.get("PLUGIN_COMMANDS"), name, description)
         return self._validate_manifest(
             name=name,
@@ -388,6 +441,9 @@ class PluginLoader:
             builtin=builtin,
             input_schema=dict(raw_in) if isinstance(raw_in, dict) else None,
             output_schema=dict(raw_out) if isinstance(raw_out, dict) else None,
+            hooks={str(k): str(v) for k, v in raw_hooks.items()} if isinstance(raw_hooks, dict) else None,
+            config=dict(raw_cfg) if isinstance(raw_cfg, dict) else None,
+            mcp_tools=mcp_tools,
         )
 
     def discover(self, *, force_refresh: bool = False) -> dict[str, PluginManifest]:
@@ -482,6 +538,7 @@ class PluginLoader:
             plugin_dir=manifest.plugin_dir,
             permissions=tuple(manifest.permissions),
             security_policy=self.security_policy,
+            config=self.get_plugin_config(manifest.name, manifest=manifest),
         )
         sig = inspect.signature(fn)
         audit_log(
@@ -496,3 +553,91 @@ class PluginLoader:
             result = int(fn(extra_args) or 0)
         logger.info("Executed plugin %s (%s) -> exit=%s", manifest.name, handler_name, result)
         return result
+
+    def _load_all_plugin_overrides(self) -> dict[str, dict[str, Any]]:
+        if not self.plugin_config_file.is_file():
+            return {}
+        try:
+            raw = json.loads(self.plugin_config_file.read_text(encoding="utf-8"))
+            if isinstance(raw, dict):
+                return {str(k): dict(v) for k, v in raw.items() if isinstance(v, dict)}
+        except (OSError, json.JSONDecodeError):
+            pass
+        return {}
+
+    def get_plugin_config(self, name: str, *, manifest: Optional[PluginManifest] = None) -> dict[str, Any]:
+        target_manifest = manifest or self.discover().get(name)
+        merged = dict(target_manifest.config) if target_manifest else {}
+        overrides = self._load_all_plugin_overrides().get(name, {})
+        merged.update(overrides)
+        return merged
+
+    def set_plugin_config(self, name: str, key: str, raw_value: str) -> dict[str, Any]:
+        plugins = self.discover()
+        if name not in plugins:
+            raise LookupError(f"Plugin not found: '{name}'")
+        all_overrides = self._load_all_plugin_overrides()
+        entry = all_overrides.setdefault(name, {})
+        lowered = raw_value.strip().lower()
+        parsed_val: Any
+        if lowered in {"true", "false"}:
+            parsed_val = lowered == "true"
+        else:
+            try:
+                parsed_val = int(raw_value)
+            except ValueError:
+                parsed_val = raw_value
+        entry[key] = parsed_val
+        self.plugin_config_file.parent.mkdir(parents=True, exist_ok=True)
+        self.plugin_config_file.write_text(json.dumps(all_overrides, indent=2) + "\n", encoding="utf-8")
+        audit_log("plugin_config_set", actor=name, status="ok", details={"key": key})
+        return self.get_plugin_config(name, manifest=plugins[name])
+
+    def run_hook(
+        self,
+        hook_name: str,
+        payload: Optional[dict[str, Any]] = None,
+    ) -> list[dict[str, Any]]:
+        if hook_name not in SUPPORTED_PLUGIN_HOOKS:
+            return []
+        results: list[dict[str, Any]] = []
+        hook_payload = dict(payload) if payload else {}
+        for manifest in self.discover().values():
+            if not manifest.valid or hook_name not in manifest.hooks:
+                continue
+            handler_name = manifest.hooks[hook_name]
+            perm_check = self.security_policy.validate_permissions(manifest.permissions)
+            if not perm_check.allowed:
+                results.append({"plugin": manifest.name, "ok": False, "error": perm_check.reason})
+                continue
+            try:
+                mod = self.load_module(manifest)
+                fn = getattr(mod, handler_name, None)
+                if not callable(fn):
+                    raise RuntimeError(f"Hook handler '{handler_name}' is missing or not callable.")
+                ctx = PluginContext(
+                    plugin_name=manifest.name,
+                    plugin_dir=manifest.plugin_dir,
+                    permissions=tuple(manifest.permissions),
+                    security_policy=self.security_policy,
+                    config=self.get_plugin_config(manifest.name, manifest=manifest),
+                )
+                sig = inspect.signature(fn)
+                if len(sig.parameters) >= 2:
+                    ret = fn(hook_payload, ctx)
+                elif len(sig.parameters) == 1:
+                    ret = fn(ctx)
+                else:
+                    ret = fn()
+                audit_log("plugin_hook", actor=manifest.name, status="ok", details={"hook": hook_name})
+                results.append({"plugin": manifest.name, "ok": True, "result": ret})
+            except Exception as exc:  # noqa: BLE001
+                logger.warning("Plugin hook %s.%s failed: %s", manifest.name, hook_name, exc)
+                audit_log(
+                    "plugin_hook",
+                    actor=manifest.name,
+                    status="error",
+                    details={"hook": hook_name, "error": str(exc)},
+                )
+                results.append({"plugin": manifest.name, "ok": False, "error": str(exc)})
+        return results

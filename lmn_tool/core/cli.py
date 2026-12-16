@@ -16,6 +16,7 @@ from lmn_tool import APP_NAME, UPDATE_BRANCH, UPDATE_REPO, VERSION
 from lmn_tool.ai import cmd_ask, cmd_commit, cmd_explain, cmd_fix, cmd_review
 from lmn_tool.analyzer import cmd_analyze, cmd_deploy, cmd_detect, cmd_fix_smart
 from lmn_tool.android import cmd_adb, cmd_apk, cmd_build, cmd_gradle, cmd_sign
+from lmn_tool.commands.bridge import cmd_bridge
 from lmn_tool.commands.doctor import DOCTOR_PRIMARY_PACKAGES, cmd_doctor
 from lmn_tool.commands.git import cmd_clone, cmd_git, cmd_pull, cmd_push, cmd_release, cmd_status as cmd_github_status, cmd_sync
 from lmn_tool.commands.mcp import cmd_mcp
@@ -120,6 +121,7 @@ HELP_SECTIONS: dict[str, dict[str, object]] = {
             ("mcp tools [--json]", "List all registered MCP tools"),
             ("mcp token create <name>", "Issue Bearer token for remote MCP"),
             ("mcp token list|rotate|revoke", "Manage MCP authentication tokens"),
+            ("mcp bundle [out.zip]", "Build ChatGPT Plugin & MCP ZIP"),
         ],
     },
     "project": {
@@ -179,6 +181,16 @@ HELP_SECTIONS: dict[str, dict[str, object]] = {
             ("adb <args...>", "Run adb (default: adb devices)"),
         ],
     },
+    "bridge": {
+        "label": "Android Bridge",
+        "commands": [
+            ("bridge status [--json]", "Show ADB bridge connection & safety"),
+            ("bridge connect [--approve]", "Pair & approve real ADB device"),
+            ("bridge actions", "List allowlisted safe bridge actions"),
+            ("bridge exec <action>", "Run allowlisted read-only ADB action"),
+            ("bridge stop | revoke", "Emergency stop & revoke device access"),
+        ],
+    },
     "flutter": {
         "label": "Flutter",
         "commands": [
@@ -211,7 +223,8 @@ HELP_SECTIONS: dict[str, dict[str, object]] = {
         "label": "Plugins",
         "commands": [
             ("plugin list", "List built-in and user plugins"),
-            ("plugin info <name>", "Inspect metadata & permissions"),
+            ("plugin info <name>", "Inspect metadata, hooks & config"),
+            ("plugin config <name>", "View or update plugin configuration"),
             ("plugin install <src>", "Install plugin (.py, folder, URL)"),
             ("plugin run <name> [args]", "Execute an installed plugin"),
             ("plugin remove <name>", "Remove user plugin safely"),
@@ -284,6 +297,7 @@ SECTION_ALIASES = {
     "github": "github",
     "git": "github",
     "android": "android",
+    "bridge": "bridge",
     "flutter": "flutter",
     "web": "web",
     "ai": "ai",
@@ -853,9 +867,14 @@ def build_parser(
     _register_system_subcommands(sys_p.add_subparsers(dest="subcommand"), include_memory_alias=True)
 
     # New v2.x platform modules: MCP & Sandbox & Python
-    mcp_p = sub.add_parser("mcp", help="MCP Server control (start, stop, restart, status, tools, token)")
-    mcp_p.add_argument("action", nargs="?", choices=("start", "stop", "restart", "status", "tools", "token"), default="status")
-    mcp_p.add_argument("subaction", nargs="?", help="Token subcommand (create, list, rotate, revoke)")
+    mcp_p = sub.add_parser("mcp", help="MCP Server control (start, stop, restart, status, tools, token, bundle, help)")
+    mcp_p.add_argument(
+        "action",
+        nargs="?",
+        choices=("start", "stop", "restart", "status", "tools", "token", "bundle", "export-zip", "help"),
+        default="status",
+    )
+    mcp_p.add_argument("subaction", nargs="?", help="Subcommand or output path (create/list/rotate/revoke or zip path)")
     mcp_p.add_argument("target", nargs="?", help="Token name or ID")
     mcp_p.add_argument("--stdio", action="store_true", help="Run MCP server over stdio JSON-RPC")
     mcp_p.add_argument("--foreground", action="store_true", help="Run MCP HTTP/HTTPS server in foreground")
@@ -868,6 +887,7 @@ def build_parser(
     mcp_p.add_argument("--tls-key", help="Path to TLS private key PEM file")
     mcp_p.add_argument("--scopes", help="Comma-separated scopes for mcp token create")
     mcp_p.add_argument("--days", type=int, help="Optional token expiration in days")
+    mcp_p.add_argument("--url", help="Public HTTPS URL for ChatGPT Plugin / MCP bundle")
     mcp_p.add_argument("--host", help="Bind host (default from config)")
     mcp_p.add_argument("--port", type=int, help="Bind port (default from config)")
     mcp_p.add_argument("--json", action="store_true", help="Output JSON")
@@ -882,6 +902,20 @@ def build_parser(
     sbx_p.add_argument("--json", action="store_true", help="Output structured JSON")
     sbx_p.add_argument("script_args", nargs="*")
     sbx_p.set_defaults(func=cmd_sandbox)
+
+    br_p = sub.add_parser("bridge", help="Connected Android Bridge (status, connect, actions, exec, revoke, stop)")
+    br_p.add_argument(
+        "action",
+        nargs="?",
+        choices=("status", "connect", "approve", "actions", "exec", "revoke", "disconnect", "stop", "emergency-stop", "help"),
+        default="status",
+    )
+    br_p.add_argument("target", nargs="?", help="Action name, serial, or ADB TCP host:port")
+    br_p.add_argument("--serial", help="Specific ADB device serial")
+    br_p.add_argument("--approve", action="store_true", help="Explicitly approve Android Bridge device access")
+    br_p.add_argument("-y", "--yes", action="store_true", help="Alias for --approve")
+    br_p.add_argument("--json", action="store_true", help="Output JSON")
+    br_p.set_defaults(func=cmd_bridge)
 
     py_p = sub.add_parser("python", help="Inspect Python environment or run code in sandbox")
     py_p.add_argument("target", nargs="?")
@@ -920,7 +954,7 @@ def build_parser(
     hist_p.set_defaults(func=cmd_history)
 
     plug_p = sub.add_parser("plugin", help="Manage and run Lmn Tool plugins")
-    plug_p.add_argument("action", nargs="?", choices=("list", "info", "inspect", "install", "remove", "run"), default="list")
+    plug_p.add_argument("action", nargs="?", choices=("list", "info", "inspect", "config", "install", "remove", "run"), default="list")
     plug_p.add_argument("target", nargs="?")
     plug_p.add_argument("plugin_args", nargs="*")
     plug_p.add_argument("-y", "--yes", action="store_true")

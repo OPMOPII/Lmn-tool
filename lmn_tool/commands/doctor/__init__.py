@@ -8,6 +8,7 @@ import os
 import platform
 import shutil
 import socket
+import sys
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
 from typing import Any, Optional
@@ -255,7 +256,20 @@ def run_doctor_checks(
         )
     )
 
-    # Required platform packages, plugins & MCP status
+    # Python runtime & packaging modules
+    py_ver = platform.python_version()
+    py_ok = sys.version_info >= (3, 10)
+    checks.append(
+        DoctorCheck(
+            name="Python runtime",
+            category="platform",
+            ok=py_ok,
+            status="ok" if py_ok else "outdated",
+            detail=f"Python {py_ver} ({sys.executable})",
+        )
+    )
+
+    # Required platform packages, plugins, sandbox, MCP remote config, and Android bridge
     pkgs_ok = len(registry) >= 15
     tpl_dir = repo_root / "templates"
     tpl_count = len(list(tpl_dir.glob("*.json"))) if tpl_dir.is_dir() else 0
@@ -281,15 +295,80 @@ def run_doctor_checks(
             detail=f"{valid_plugins}/{len(plugins)} valid plugin(s)",
         )
     )
+
+    # Sandbox readiness
+    node_bin = shutil.which("node")
+    sandbox_net = "open" if cfg.sandbox_allow_network else "isolated"
+    checks.append(
+        DoctorCheck(
+            name="Sandbox",
+            category="platform",
+            ok=True,
+            status="ready",
+            detail=f"python=ready, node={'ready' if node_bin else 'missing'}, network={sandbox_net}, timeout={cfg.sandbox_timeout}s",
+        )
+    )
+
+    # MCP readiness & remote security check
+    from lmn_tool.mcp import MCPAuthManager, is_mcp_enabled
+
+    mcp_on = is_mcp_enabled(cfg_mgr)
+    mcp_scheme = "https" if (cfg.mcp_tls_cert and cfg.mcp_tls_key) else "http"
+    active_tokens = MCPAuthManager().active_token_count()
+    remote_ok = True
+    remote_note = f"{mcp_scheme}://{cfg.mcp_host}:{cfg.mcp_port}/mcp ({cfg.mcp_mode})"
+    if mcp_on and (cfg.mcp_mode == "remote" or cfg.mcp_require_auth):
+        has_transport = bool((cfg.mcp_tls_cert and cfg.mcp_tls_key) or cfg.mcp_behind_proxy)
+        if active_tokens == 0:
+            remote_ok = False
+            remote_note = "remote/auth enabled but 0 active tokens (run: lmn mcp token create)"
+        elif cfg.mcp_mode == "remote" and not has_transport:
+            remote_ok = False
+            remote_note = "remote mode needs TLS certs or mcp_behind_proxy=true"
+        else:
+            remote_note = f"{cfg.mcp_mode} auth ({active_tokens} token(s), proxy={cfg.mcp_behind_proxy})"
+
     checks.append(
         DoctorCheck(
             name="MCP module",
             category="platform",
-            ok=True,
-            status="enabled" if cfg.mcp_enabled else "disabled",
-            detail=f"http://{cfg.mcp_host}:{cfg.mcp_port}/mcp",
+            ok=remote_ok,
+            status="disabled" if not mcp_on else ("ready" if remote_ok else "needs-setup"),
+            detail=remote_note,
         )
     )
+
+    # Android Bridge status
+    from lmn_tool.bridge import AndroidBridge
+
+    br_status = AndroidBridge(config_manager=cfg_mgr).get_status()
+    br_detail = (
+        "emergency-stopped"
+        if br_status.emergency_stopped
+        else (f"connected ({br_status.active_serial})" if br_status.connected else (br_status.note or "disconnected"))
+    )
+    checks.append(
+        DoctorCheck(
+            name="Android Bridge",
+            category="platform",
+            ok=not br_status.emergency_stopped,
+            status="disabled" if not br_status.enabled else ("connected" if br_status.connected else ("stopped" if br_status.emergency_stopped else "disconnected")),
+            detail=br_detail,
+        )
+    )
+
+    # Run optional `on_doctor` plugin hooks safely
+    hook_results = loader.run_hook("on_doctor", {"version": VERSION})
+    for hres in hook_results:
+        checks.append(
+            DoctorCheck(
+                name=f"Hook ({hres['plugin']})",
+                category="platform",
+                ok=bool(hres.get("ok")),
+                status="ok" if hres.get("ok") else "hook-error",
+                detail=str(hres.get("result") or hres.get("error") or "executed"),
+            )
+        )
 
     return DoctorReport(
         version=VERSION,

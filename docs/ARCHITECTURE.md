@@ -19,18 +19,24 @@ lmn_tool/
 │   ├── plugin_loader.py    # Folder & single-file plugin auto-discovery + AST validation
 │   └── security.py         # SecurityPolicy: permissions, allowlists, sandbox env builder
 ├── commands/
-│   ├── doctor/             # Detailed diagnostics (SDKs, env vars, storage, net, packages)
+│   ├── bridge/             # Connected Android Bridge CLI (`lmn bridge ...`)
+│   ├── doctor/             # Detailed diagnostics (SDKs, env, sandbox, MCP, bridge)
 │   ├── git/                # Git/GitHub workflow adapters
-│   ├── mcp/                # MCP daemon & stdio CLI controls (`lmn mcp ...`)
+│   ├── mcp/                # MCP daemon, tokens & bundle CLI (`lmn mcp ...`)
 │   ├── plugins/            # Plugin management commands (`lmn plugin ...`)
 │   ├── python/             # Python runtime & sandbox shortcut (`lmn python`)
 │   ├── sandbox/            # Isolated runtime CLI (`lmn sandbox python|node`)
 │   └── update/             # Core & plugin SHA-256 verified GitHub updaters
+├── bridge/
+│   └── android_bridge.py   # Explicit-approval, allowlisted ADB Android bridge
 ├── mcp/
-│   ├── server.py           # Independent JSON-RPC 2.0 MCP server (stdio + HTTP daemon)
+│   ├── auth.py             # Hashed Bearer token manager & sliding-window rate limiter
+│   ├── bundle.py           # OpenAPI 3.1 + ai-plugin.json + ZIP bundle exporter
+│   ├── plugin_adapter.py   # Auto-adapts validated plugins into MCP tools
+│   ├── server.py           # Independent JSON-RPC 2.0 MCP server (stdio + HTTP/HTTPS daemon)
 │   └── tools.py            # MCPToolRegistry exposing Lmn capabilities as MCP Tools
 ├── sandbox/
-│   └── runner.py           # Isolated SandboxRunner (temp dir, timeouts, resource caps)
+│   └── runner.py           # Isolated SandboxRunner (temp dir, timeouts, network block)
 └── utils/                  # Terminal helpers, path helpers, color/width utilities
 packages/                   # Declarative JSON definitions for managed tools
 templates/                  # Reusable project templates

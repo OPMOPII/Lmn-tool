@@ -90,12 +90,38 @@ def cmd_plugin(args: argparse.Namespace) -> int:
         print(f"Entrypoint  : {manifest.entrypoint}")
         print(f"Permissions : {', '.join(manifest.permissions) or 'none'}")
         print(f"Commands    : {', '.join(c.name for c in manifest.commands) or manifest.name}")
+        print(f"Hooks       : {', '.join(manifest.hooks.keys()) or 'none'}")
+        print(f"MCP Export  : {manifest.mcp_tools}")
+        eff_cfg = loader.get_plugin_config(manifest.name, manifest=manifest)
+        if eff_cfg:
+            print(f"Config      : {json.dumps(eff_cfg)}")
         if manifest.metadata:
             print(f"Metadata    : {json.dumps(manifest.metadata)}")
         if not manifest.valid:
             for err_msg in manifest.validation_errors:
                 error(f"Validation  : {err_msg}")
         return 0 if manifest.valid else 1
+
+    if action == "config":
+        if not target:
+            error("Usage: lmn plugin config <plugin-name> [key value]")
+            return 2
+        if len(extra) >= 2:
+            try:
+                updated = loader.set_plugin_config(target, extra[0], extra[1])
+            except LookupError as exc:
+                error(str(exc))
+                return 2
+            ok(f"Updated plugin config for '{target}': {json.dumps(updated)}")
+            return 0
+        plugins = loader.discover(force_refresh=True)
+        if target not in plugins:
+            error(f"Plugin not found: '{target}'.")
+            return 2
+        eff_cfg = loader.get_plugin_config(target, manifest=plugins[target])
+        title(f"Plugin Config: {target}")
+        print(json.dumps(eff_cfg, indent=2))
+        return 0
 
     if action == "run":
         if not target:
@@ -257,5 +283,5 @@ def cmd_plugin(args: argparse.Namespace) -> int:
         ok(f"Removed plugin: {label}")
         return 0
 
-    error("Unknown plugin action. Use list, info, install, remove, or run.")
+    error("Unknown plugin action. Use list, info, config, install, remove, or run.")
     return 2

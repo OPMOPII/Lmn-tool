@@ -1,16 +1,20 @@
-"""MCP CLI command handlers (`lmn mcp start|stop|restart|status|tools|token`)."""
+"""MCP CLI command handlers (`lmn mcp start|stop|restart|status|tools|token|bundle|help`)."""
 
 from __future__ import annotations
 
 import argparse
 import json
-from typing import Optional
+import os
+from pathlib import Path
+from typing import TYPE_CHECKING, Optional
 
-from lmn_tool.mcp import MCPServer, is_mcp_enabled
-from lmn_tool.utils import error, ok, paint, title, warn
+from lmn_tool.utils import BACKUPS_DIR, error, ok, paint, title, warn
+
+if TYPE_CHECKING:
+    from lmn_tool.mcp import MCPServer
 
 
-def _handle_token_action(args: argparse.Namespace, active_server: MCPServer) -> int:
+def _handle_token_action(args: argparse.Namespace, active_server: "MCPServer") -> int:
     subaction = (getattr(args, "subaction", None) or "list").strip().lower()
     target = (getattr(args, "target", None) or "").strip()
     as_json = bool(getattr(args, "json", False))
@@ -27,7 +31,7 @@ def _handle_token_action(args: argparse.Namespace, active_server: MCPServer) -> 
             return 0
         title(f"Lmn MCP Tokens ({len(tokens)})")
         if not tokens:
-            print("  No stored tokens yet. Create one: lmn mcp token create default")
+            print("  No stored tokens yet. Create one: lmn mcp token create chatgpt")
             return 0
         for tok in tokens:
             state = "revoked" if tok["revoked"] else ("expired" if tok["expired"] else "active")
@@ -88,7 +92,35 @@ def _handle_token_action(args: argparse.Namespace, active_server: MCPServer) -> 
     return 2
 
 
-def cmd_mcp(args: argparse.Namespace, *, server: Optional[MCPServer] = None) -> int:
+def _handle_bundle_action(args: argparse.Namespace, active_server: "MCPServer") -> int:
+    from lmn_tool.mcp.bundle import build_chatgpt_bundle_bytes
+
+    raw_out = (getattr(args, "subaction", None) or "").strip()
+    public_url = (getattr(args, "url", None) or os.environ.get("LMN_MCP_PUBLIC_URL") or "").strip() or None
+    if raw_out:
+        out_path = Path(raw_out).expanduser()
+        if not out_path.is_absolute():
+            out_path = (Path.cwd() / out_path).resolve()
+    else:
+        BACKUPS_DIR.mkdir(parents=True, exist_ok=True)
+        out_path = BACKUPS_DIR / "lmn-chatgpt-mcp-plugin.zip"
+
+    payload = build_chatgpt_bundle_bytes(public_url=public_url, registry=active_server.registry)
+    out_path.parent.mkdir(parents=True, exist_ok=True)
+    out_path.write_bytes(payload)
+
+    if bool(getattr(args, "json", False)):
+        print(json.dumps({"archive": str(out_path), "bytes": len(payload)}, indent=2))
+        return 0
+
+    ok(f"Created ChatGPT Plugin & MCP ZIP: {out_path} ({len(payload)} bytes)")
+    print("Includes: .well-known/ai-plugin.json, openapi.json, openapi.yaml, manifest.json, mcp-config.json")
+    return 0
+
+
+def cmd_mcp(args: argparse.Namespace, *, server: Optional["MCPServer"] = None) -> int:
+    from lmn_tool.mcp import MCPServer, is_mcp_enabled
+
     action = getattr(args, "action", None) or "status"
     as_json = bool(getattr(args, "json", False))
     stdio = bool(getattr(args, "stdio", False))
@@ -108,6 +140,14 @@ def cmd_mcp(args: argparse.Namespace, *, server: Optional[MCPServer] = None) -> 
     tls_key = getattr(args, "tls_key", None)
 
     active_server = server or MCPServer()
+
+    if action == "help":
+        from lmn_tool.core.cli import print_help
+
+        return print_help("mcp")
+
+    if action in {"bundle", "export-zip"}:
+        return _handle_bundle_action(args, active_server)
 
     if action == "token":
         return _handle_token_action(args, active_server)
@@ -215,5 +255,5 @@ def cmd_mcp(args: argparse.Namespace, *, server: Optional[MCPServer] = None) -> 
         ok(f"MCP server restarted (PID {st.pid}) on {st.endpoint} [{st.mode}]")
         return 0
 
-    error("Unknown mcp action. Use start, stop, restart, status, tools, or token.")
+    error("Unknown mcp action. Use start, stop, restart, status, tools, token, bundle, or help.")
     return 2

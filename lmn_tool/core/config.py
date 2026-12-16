@@ -33,6 +33,7 @@ class LmnConfig:
     sandbox_timeout: int = 10
     sandbox_allow_network: bool = False
     strict_plugin_permissions: bool = True
+    bridge_enabled: bool = True
     allowed_dangerous_commands: list[str] = field(default_factory=list)
     extra: dict[str, Any] = field(default_factory=dict, repr=False)
 
@@ -58,6 +59,7 @@ class LmnConfig:
             "sandbox_timeout",
             "sandbox_allow_network",
             "strict_plugin_permissions",
+            "bridge_enabled",
             "allowed_dangerous_commands",
         }
         extra = {k: v for k, v in raw.items() if k not in known_fields}
@@ -89,6 +91,7 @@ class LmnConfig:
             sandbox_timeout=max(1, min(120, int(raw.get("sandbox_timeout", 10)))),
             sandbox_allow_network=bool(raw.get("sandbox_allow_network", False)),
             strict_plugin_permissions=bool(raw.get("strict_plugin_permissions", True)),
+            bridge_enabled=bool(raw.get("bridge_enabled", True)),
             allowed_dangerous_commands=allowed_cmds,
             extra=extra,
         )
@@ -136,6 +139,7 @@ class ConfigManager:
             "mcp_behind_proxy",
             "sandbox_allow_network",
             "strict_plugin_permissions",
+            "bridge_enabled",
         }
         if key in bool_keys:
             data[key] = raw_value.lower() in {"1", "true", "yes", "on"}

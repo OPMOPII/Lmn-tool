@@ -43,6 +43,7 @@ DEFAULT_CONFIG: dict[str, Any] = {
     "sandbox_timeout": 10,
     "sandbox_allow_network": False,
     "strict_plugin_permissions": True,
+    "bridge_enabled": True,
     "allowed_dangerous_commands": [],
 }
 

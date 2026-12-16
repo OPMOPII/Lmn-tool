@@ -366,10 +366,86 @@ class MCPRemoteAndSecurityTests(unittest.TestCase):
 
                     buf = io.StringIO()
                     with redirect_stdout(buf):
-                        rc = lmn_main(["mcp", "token", "create", "cli-test", "--scopes", "system_info", "--json"])
+                        rc = lmn_main(["mcp", "token", "create", "cli-test", "--scopes", "all", "--json"])
                     self.assertEqual(rc, 0)
                     created = json.loads(buf.getvalue())
                     self.assertTrue(created["secret"].startswith("lmn_mcp_"))
+                    self.assertIn("system_info", created["token"]["scopes"])
+                    self.assertIn("approve_sensitive", created["token"]["scopes"])
+                    self.assertGreaterEqual(len(created["token"]["scopes"]), 10)
+
+                    buf_help = io.StringIO()
+                    with redirect_stdout(buf_help):
+                        rc_help = lmn_main(["mcp", "help"])
+                    self.assertEqual(rc_help, 0)
+                    self.assertIn("mcp bundle", buf_help.getvalue())
+
+                    bundle_zip = Path(tmp) / "chatgpt-mcp.zip"
+                    buf_bundle = io.StringIO()
+                    with redirect_stdout(buf_bundle):
+                        rc_bundle = lmn_main(
+                            ["mcp", "bundle", str(bundle_zip), "--url", "https://mcp.example.com", "--json"]
+                        )
+                    self.assertEqual(rc_bundle, 0)
+                    self.assertTrue(bundle_zip.is_file())
+
+                    import zipfile
+
+                    with zipfile.ZipFile(bundle_zip, "r") as zf:
+                        names = set(zf.namelist())
+                        self.assertTrue(
+                            {
+                                ".well-known/ai-plugin.json",
+                                "openapi.json",
+                                "openapi.yaml",
+                                "manifest.json",
+                                "mcp-config.json",
+                                "README.md",
+                            }.issubset(names)
+                        )
+                        plugin_json = json.loads(zf.read(".well-known/ai-plugin.json").decode("utf-8"))
+                        self.assertEqual(plugin_json["api"]["url"], "https://mcp.example.com/openapi.json")
+                        self.assertEqual(plugin_json["auth"]["authorization_type"], "bearer")
+                        openapi_json = json.loads(zf.read("openapi.json").decode("utf-8"))
+                        self.assertEqual(openapi_json["servers"][0]["url"], "https://mcp.example.com")
+                        self.assertIn("/mcp", openapi_json["paths"])
+                        for entry_name in names:
+                            content = zf.read(entry_name).decode("utf-8", errors="ignore")
+                            self.assertNotIn(created["secret"], content)
+
+    def test_mcp_daemon_start_and_stop_lifecycle(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            cfg_mgr = ConfigManager(Path(tmp) / "config.json")
+            auth = MCPAuthManager(token_file=Path(tmp) / "tokens.json")
+            server = MCPServer(
+                config_manager=cfg_mgr,
+                auth_manager=auth,
+                state_file=Path(tmp) / "server.json",
+            )
+            st = server.start_daemon(host="127.0.0.1", port=18771)
+            try:
+                self.assertTrue(st.running)
+                self.assertEqual(st.port, 18771)
+                self.assertTrue(server.get_status().running)
+            finally:
+                stopped, _msg = server.stop_daemon()
+                self.assertTrue(stopped)
+                self.assertFalse(server.get_status().running)
+
+    def test_mcp_package_direct_import_no_circular_error(self) -> None:
+        proc = subprocess.run(
+            [
+                sys.executable,
+                "-c",
+                "from lmn_tool.mcp import MCPServer, MCPAuthManager, build_chatgpt_bundle_bytes; print('OK')",
+            ],
+            cwd=str(REPO_ROOT),
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        self.assertEqual(proc.stdout.strip(), "OK")
 
 
 if __name__ == "__main__":

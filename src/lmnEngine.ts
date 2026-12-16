@@ -15,7 +15,7 @@ export const UPDATE_REPO = 'OPMOPII/Lmn-tool';
 export const UPDATE_BRANCH = 'main';
 export const UPDATE_TIMEOUT_MS = 10_000;
 
-const LMN_HOME = path.join(os.tmpdir(), 'lmn-tool-home');
+export const LMN_HOME = path.join(os.tmpdir(), 'lmn-tool-home');
 const DATA_DIR = path.join(LMN_HOME, '.local', 'share', 'lmn-tool');
 const CONFIG_DIR = path.join(LMN_HOME, '.config', 'lmn-tool');
 const CONFIG_FILE = path.join(CONFIG_DIR, 'config.json');
@@ -56,6 +56,8 @@ export interface CommandResult {
   meta?: {
     timerSeconds?: number;
     backupFile?: string;
+    downloadUrl?: string;
+    downloadName?: string;
     promptType?:
       | 'clean-confirm'
       | 'clean-smart-confirm'
@@ -299,6 +301,7 @@ const HELP_SECTIONS: Record<string, HelpSection> = {
       ['mcp tools [--json]', 'List all registered MCP tools'],
       ['mcp token create <name>', 'Issue Bearer token for remote MCP'],
       ['mcp token list|rotate|revoke', 'Manage MCP authentication tokens'],
+      ['mcp bundle [out.zip]', 'Build ChatGPT Plugin & MCP ZIP'],
     ],
   },
   project: {
@@ -356,6 +359,16 @@ const HELP_SECTIONS: Record<string, HelpSection> = {
       ['sign <apk>', 'Sign APK with apksigner or jarsigner'],
       ['gradle <args...>', 'Run ./gradlew or system gradle'],
       ['adb <args...>', 'Run adb (default: adb devices)'],
+    ],
+  },
+  bridge: {
+    label: 'Android Bridge',
+    commands: [
+      ['bridge status [--json]', 'Show ADB bridge connection & safety'],
+      ['bridge connect [--approve]', 'Pair & approve real ADB device'],
+      ['bridge actions', 'List allowlisted safe bridge actions'],
+      ['bridge exec <action>', 'Run allowlisted read-only ADB action'],
+      ['bridge stop | revoke', 'Emergency stop & revoke device access'],
     ],
   },
   flutter: {
@@ -2882,8 +2895,75 @@ async function cmdSandbox(args: string[]): Promise<{ stdout: string; stderr: str
   return runPythonLmn(['sandbox', ...args], 30_000);
 }
 
-async function cmdMcp(args: string[]): Promise<{ stdout: string; stderr: string; exitCode: number }> {
-  if (args.length > 0 && args[0]?.toLowerCase() === 'help') return showHelp('mcp');
+async function cmdMcp(
+  args: string[],
+): Promise<{ stdout: string; stderr: string; exitCode: number; meta?: CommandResult['meta'] }> {
+  const first = args[0]?.toLowerCase() ?? '';
+  if (first === 'help') return showHelp('mcp');
+
+  if (first === 'start' && args.includes('--stdio')) {
+    const probe = await new Promise<{ stdout: string; stderr: string; exitCode: number }>((resolve) => {
+      const lmnEntry = path.join(process.cwd(), 'lmn');
+      import('node:child_process').then(({ spawn }) => {
+        const child = spawn('python3', [lmnEntry, 'mcp', 'start', '--stdio'], {
+          cwd: process.cwd(),
+          env: { ...process.env, HOME: LMN_HOME },
+          stdio: ['pipe', 'pipe', 'pipe'],
+        });
+        let out = '';
+        let err = '';
+        child.stdout.on('data', (chunk: Buffer) => {
+          out += chunk.toString('utf-8');
+        });
+        child.stderr.on('data', (chunk: Buffer) => {
+          err += chunk.toString('utf-8');
+        });
+        const timer = setTimeout(() => {
+          child.kill('SIGTERM');
+        }, 5000);
+        child.on('close', (code) => {
+          clearTimeout(timer);
+          resolve({ stdout: out.trim(), stderr: err.trim(), exitCode: code ?? 0 });
+        });
+        child.stdin.end('{"jsonrpc":"2.0","id":1,"method":"initialize","params":{}}\n');
+      }).catch((e) => resolve({ stdout: '', stderr: String(e), exitCode: 1 }));
+    });
+    if (probe.exitCode === 0 && probe.stdout) {
+      return {
+        stdout: [
+          ok('Stdio MCP handshake verified (one-shot probe).'),
+          probe.stdout,
+          'Use "lmn mcp start --stdio" inside your desktop/IDE MCP host config.',
+        ].join('\n'),
+        stderr: probe.stderr,
+        exitCode: 0,
+      };
+    }
+    return probe;
+  }
+
+  if (first === 'start' && args.includes('--foreground')) {
+    return {
+      stdout: '',
+      stderr: errLine('Foreground mode blocks interactive web terminal; run "lmn mcp start" for background daemon mode.'),
+      exitCode: 2,
+    };
+  }
+
+  if (first === 'bundle' || first === 'export-zip') {
+    const res = await runPythonLmn(['mcp', ...args], 15_000);
+    if (res.exitCode === 0) {
+      return {
+        ...res,
+        meta: {
+          downloadUrl: '/api/mcp/bundle.zip',
+          downloadName: 'lmn-chatgpt-mcp-plugin.zip',
+        },
+      };
+    }
+    return res;
+  }
+
   return runPythonLmn(['mcp', ...args], 15_000);
 }
 
@@ -4299,6 +4379,9 @@ export async function runLmnCommand(rawInput: string, columns = 80): Promise<Com
     res = await cmdPlugin(args);
   } else if (cmd === 'mcp') {
     res = await cmdMcp(args);
+  } else if (cmd === 'bridge') {
+    if (args[0]?.toLowerCase() === 'help') res = showHelp('bridge', columns);
+    else res = await runPythonLmn(['bridge', ...args], 15_000);
   } else if (cmd === 'sandbox') {
     res = await cmdSandbox(args);
   } else if (cmd === 'security') {
@@ -4494,6 +4577,7 @@ export const COMMAND_CATALOG: CommandCatalogItem[] = [
   { name: 'mcp tools', category: 'AI', usage: 'lmn mcp tools', summary: 'List exposed MCP Server tools', defaultCommand: 'lmn mcp tools' },
   { name: 'mcp status', category: 'AI', usage: 'lmn mcp status', summary: 'Inspect MCP Server mode, TLS & status', defaultCommand: 'lmn mcp status' },
   { name: 'mcp token', category: 'AI', usage: 'lmn mcp token list', summary: 'Manage remote MCP Bearer tokens', defaultCommand: 'lmn mcp token list' },
+  { name: 'mcp bundle', category: 'AI', usage: 'lmn mcp bundle [out.zip]', summary: 'Export ChatGPT Plugin & MCP ZIP', defaultCommand: 'lmn mcp bundle' },
 
   { name: 'new', category: 'Project', usage: 'lmn new [name...]', summary: 'Interactive smart project wizard', defaultCommand: 'lmn new MyApp' },
   { name: 'analyze', category: 'Project', usage: 'lmn analyze [path]', summary: 'Detect project stack & gaps', defaultCommand: 'lmn analyze .' },
@@ -4519,6 +4603,7 @@ export const COMMAND_CATALOG: CommandCatalogItem[] = [
 
   { name: 'android apk', category: 'Development', usage: 'lmn android apk', summary: 'Scan built .apk files', defaultCommand: 'lmn android apk' },
   { name: 'android build', category: 'Development', usage: 'lmn android build', summary: 'Run Gradle assembleDebug', defaultCommand: 'lmn android build' },
+  { name: 'bridge status', category: 'Development', usage: 'lmn bridge status', summary: 'Check connected Android ADB bridge', defaultCommand: 'lmn bridge status' },
   { name: 'flutter doctor', category: 'Development', usage: 'lmn flutter doctor', summary: 'Check Flutter SDK status', defaultCommand: 'lmn flutter doctor' },
   { name: 'web serve', category: 'Development', usage: 'lmn web serve', summary: 'Preview static/dist website', defaultCommand: 'lmn web serve' },
   { name: 'plugin list', category: 'Development', usage: 'lmn plugin list', summary: 'List installed Lmn plugins', defaultCommand: 'lmn plugin list' },

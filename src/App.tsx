@@ -53,6 +53,8 @@ interface WizardState {
 interface CommandMeta {
   timerSeconds?: number;
   backupFile?: string;
+  downloadUrl?: string;
+  downloadName?: string;
   promptType?:
     | 'clean-confirm'
     | 'clean-smart-confirm'
@@ -136,6 +138,7 @@ export function App() {
   const [history, setHistory] = useState<string[]>([]);
   const [historyIndex, setHistoryIndex] = useState<number>(-1);
   const [running, setRunning] = useState(false);
+  const [downloadingZip, setDownloadingZip] = useState(false);
   const [sidebarOpen, setSidebarOpen] = useState(false);
   const [pendingPrompt, setPendingPrompt] = useState<{
     type: NonNullable<CommandMeta['promptType']>;
@@ -216,6 +219,95 @@ export function App() {
       }, 1000);
     },
     [stopActiveTimer],
+  );
+
+  const triggerBlobDownload = useCallback((bytes: Uint8Array, filename: string, mime = 'application/zip') => {
+    const copy = new Uint8Array(bytes.byteLength);
+    copy.set(bytes);
+    const blob = new Blob([copy], { type: mime });
+    const url = URL.createObjectURL(blob);
+    const link = document.createElement('a');
+    link.href = url;
+    link.download = filename;
+    link.rel = 'noopener';
+    document.body.appendChild(link);
+    link.click();
+    document.body.removeChild(link);
+    window.setTimeout(() => URL.revokeObjectURL(url), 10_000);
+  }, []);
+
+  const downloadChatGptBundle = useCallback(async () => {
+    if (downloadingZip) return;
+    setDownloadingZip(true);
+    try {
+      const res = await fetch('/api/mcp/bundle-data', {
+        method: 'POST',
+        credentials: 'same-origin',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ url: window.location.origin }),
+      });
+      const contentType = res.headers.get('content-type') || '';
+      if (!res.ok || !contentType.includes('application/json')) {
+        throw new Error(`Unexpected response (${res.status} ${contentType || 'unknown'})`);
+      }
+      const data = (await res.json()) as { filename?: string; base64?: string; error?: string };
+      if (!data.base64) {
+        throw new Error(data.error || 'Missing ZIP payload from server');
+      }
+      const binary = window.atob(data.base64);
+      const bytes = new Uint8Array(binary.length);
+      for (let i = 0; i < binary.length; i += 1) {
+        bytes[i] = binary.charCodeAt(i);
+      }
+      if (bytes.length < 4 || bytes[0] !== 0x50 || bytes[1] !== 0x4b) {
+        throw new Error('Server did not return a valid ZIP archive');
+      }
+      triggerBlobDownload(bytes, data.filename || 'lmn-chatgpt-mcp-plugin.zip', 'application/zip');
+    } catch (err: unknown) {
+      const msg = err instanceof Error ? err.message : 'ZIP download failed';
+      setEntries((prev) => [
+        ...prev,
+        {
+          id: nextIdRef.current++,
+          command: 'lmn mcp bundle',
+          stdout: '',
+          stderr: `\x1b[31;1m[ERR] \x1b[0mFailed to download ChatGPT ZIP: ${msg}`,
+          exitCode: 1,
+          durationMs: 0,
+        },
+      ]);
+    } finally {
+      setDownloadingZip(false);
+    }
+  }, [downloadingZip, triggerBlobDownload]);
+
+  const downloadBackupZip = useCallback(
+    async (backupFile: string) => {
+      try {
+        const res = await fetch(`/api/backups/${encodeURIComponent(backupFile)}`, {
+          credentials: 'same-origin',
+        });
+        const buf = new Uint8Array(await res.arrayBuffer());
+        if (!res.ok || buf.length < 4 || buf[0] !== 0x50 || buf[1] !== 0x4b) {
+          throw new Error(`Unexpected backup response (${res.status})`);
+        }
+        triggerBlobDownload(buf, backupFile, 'application/zip');
+      } catch (err: unknown) {
+        const msg = err instanceof Error ? err.message : 'Backup download failed';
+        setEntries((prev) => [
+          ...prev,
+          {
+            id: nextIdRef.current++,
+            command: `download ${backupFile}`,
+            stdout: '',
+            stderr: `\x1b[31;1m[ERR] \x1b[0mFailed to download backup ZIP: ${msg}`,
+            exitCode: 1,
+            durationMs: 0,
+          },
+        ]);
+      }
+    },
+    [triggerBlobDownload],
   );
 
   const applyCommandResponse = useCallback(
@@ -725,6 +817,17 @@ export function App() {
           <div className="flex shrink-0 items-center gap-1.5 sm:gap-2">
             <button
               type="button"
+              disabled={downloadingZip}
+              onClick={() => void downloadChatGptBundle()}
+              title="Download ChatGPT Plugins Creator & MCP ZIP bundle"
+              className="inline-flex items-center gap-1 rounded-md border border-fuchsia-500/35 bg-fuchsia-500/15 px-2 py-1 text-[11px] font-medium text-fuchsia-300 transition hover:bg-fuchsia-500/25 disabled:opacity-50 sm:px-2.5 sm:text-xs"
+            >
+              <Download className="h-3.5 w-3.5" />
+              <span className="hidden sm:inline">{downloadingZip ? 'Preparing...' : 'ChatGPT ZIP'}</span>
+              <span className="sm:hidden">{downloadingZip ? '...' : 'ZIP'}</span>
+            </button>
+            <button
+              type="button"
               onClick={() => void executeCommand('lmn new')}
               className="inline-flex items-center gap-1 rounded-md border border-cyan-500/30 bg-cyan-500/10 px-2 py-1 text-[11px] font-medium text-cyan-300 transition hover:bg-cyan-500/20 sm:px-2.5 sm:text-xs"
             >
@@ -821,15 +924,34 @@ export function App() {
 
                 {entry.meta?.backupFile && (
                   <div className="pt-1">
-                    <a
-                      href={`/api/backups/${encodeURIComponent(entry.meta.backupFile)}`}
-                      download={entry.meta.backupFile}
-                      onClick={(e) => e.stopPropagation()}
+                    <button
+                      type="button"
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        void downloadBackupZip(entry.meta!.backupFile!);
+                      }}
                       className="inline-flex items-center gap-1.5 rounded border border-emerald-500/30 bg-emerald-500/10 px-2.5 py-1 text-xs font-medium text-emerald-300 transition hover:bg-emerald-500/20"
                     >
                       <Download className="h-3.5 w-3.5" />
                       Download {entry.meta.backupFile}
-                    </a>
+                    </button>
+                  </div>
+                )}
+
+                {entry.meta?.downloadUrl && (
+                  <div className="pt-1">
+                    <button
+                      type="button"
+                      disabled={downloadingZip}
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        void downloadChatGptBundle();
+                      }}
+                      className="inline-flex items-center gap-1.5 rounded border border-fuchsia-500/35 bg-fuchsia-500/15 px-2.5 py-1 text-xs font-medium text-fuchsia-300 transition hover:bg-fuchsia-500/25 disabled:opacity-50"
+                    >
+                      <Download className="h-3.5 w-3.5" />
+                      {downloadingZip ? 'Preparing ZIP...' : `Download ${entry.meta.downloadName || 'lmn-chatgpt-mcp-plugin.zip'}`}
+                    </button>
                   </div>
                 )}
               </div>

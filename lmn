@@ -159,6 +159,8 @@ def _ensure_package_ready() -> Path:
             for rel in (
                 "lmn_tool/main.py",
                 "lmn_tool/core/cli.py",
+                "lmn_tool/bridge/__init__.py",
+                "lmn_tool/commands/bridge/__init__.py",
                 "lmn_tool/mcp/server.py",
                 "lmn_tool/mcp/auth.py",
                 "lmn_tool/mcp/plugin_adapter.py",

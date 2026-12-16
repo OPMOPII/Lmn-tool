@@ -105,13 +105,22 @@ During discovery and `lmn plugin install`:
 - Entrypoints escaping the plugin directory are rejected.
 - Python AST scanning blocks plugins invoking `subprocess.run`, `os.system`, `eval`, or `exec` unless `execute_commands` is explicitly declared.
 
+## Hooks, Configuration & Optional MCP Exports
+
+Plugins may optionally declare:
+- **`hooks`**: Lifecycle callbacks (`on_startup`, `on_doctor`, `before_command`, `after_command`) inside `plugin.json` (`"hooks": {"on_doctor": "check_health"}`) or `PLUGIN_HOOKS = {"on_doctor": "check_health"}`. Hook exceptions are isolated and logged without crashing core commands.
+- **`config`**: Default configuration dictionary (`"config": {"verbose": false}` or `PLUGIN_CONFIG`). Runtime overrides saved via `lmn plugin config <name> <key> <value>` are passed automatically via `ctx.config`.
+- **`mcp_tools`**: Controls automatic MCP tool exposure (`true` by default, `false` to opt out of MCP export, or `["cmd_name"]` to export specific commands only).
+
 ## CLI Commands
 
 ```bash
-lmn plugin list                  # List discovered plugins, versions & permissions
-lmn plugin info env-report       # Inspect full manifest & validation status
-lmn plugin run env-report --json # Execute plugin entrypoint
-lmn plugin install ./my_plugin   # Validate & install a local plugin folder or .py
-lmn plugin remove my_plugin      # Remove a user-installed plugin safely
-lmn update plugins               # Check & update plugins from GitHub manifest
+lmn plugin list                      # List discovered plugins, versions & permissions
+lmn plugin info env-report           # Inspect metadata, hooks, config & MCP export status
+lmn plugin config my-plugin key val  # Read or override per-plugin configuration
+lmn plugin run env-report --json     # Execute plugin entrypoint
+lmn plugin install ./my_plugin       # Validate & install a local plugin folder or .py
+lmn plugin remove my_plugin          # Remove a user-installed plugin safely
+lmn update plugins                   # Check & update plugins from GitHub manifest
 ```
+

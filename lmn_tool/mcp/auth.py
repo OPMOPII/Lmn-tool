@@ -48,7 +48,7 @@ def _normalize_scopes(scopes: Optional[Iterable[str]]) -> tuple[str, ...]:
         item = str(raw).strip()
         if not item:
             continue
-        if item == "*":
+        if item in {"*", "all"}:
             return tuple(sorted(ALL_MCP_SCOPES))
         if item not in ALL_MCP_SCOPES:
             raise ValueError(

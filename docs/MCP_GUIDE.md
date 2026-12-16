@@ -110,3 +110,17 @@ curl -s -X POST https://<your-domain>/mcp \
 ```bash
 printf '{"jsonrpc":"2.0","id":1,"method":"tools/list"}\n' | lmn mcp start --stdio
 ```
+
+### ChatGPT Plugins / Actions ZIP Bundle
+```bash
+lmn mcp bundle --url https://<your-domain>
+```
+Exports a secret-free ZIP containing `.well-known/ai-plugin.json`, `openapi.json`, `openapi.yaml`, `manifest.json`, `mcp-config.json`, and reverse-proxy templates (`deploy/nginx-mcp.conf`, `deploy/cloudflared.yml`). When running the web workbench on port `3000`, `GET /api/mcp/bundle.zip`, `/.well-known/ai-plugin.json`, `/openapi.json`, and `POST /mcp` are served directly.
+
+## Troubleshooting
+
+- **`401 Unauthorized`**: Create a token (`lmn mcp token create chatgpt --scopes all`) and pass `Authorization: Bearer <token>`.
+- **`approval_required` (`isError: true`)**: Remote sensitive tools (`lmn_sandbox_*`, `lmn_run_plugin`) require `approve_sensitive` scope or header `X-Lmn-Approved: true`.
+- **Port conflict / restart errors**: Run `lmn mcp restart` or `lmn mcp stop` and check `lmn mcp status`.
+- **External ChatGPT connection blocked by dev preview login**: Expose port `8765` or `3000` over public HTTPS (e.g., `cloudflared tunnel --config deploy/cloudflared.yml run` or Nginx TLS) rather than an auth-gated preview URL.
+

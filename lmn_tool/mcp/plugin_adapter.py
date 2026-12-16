@@ -76,7 +76,17 @@ class PluginMCPAdapter:
         for manifest in manifests.values():
             if not manifest.valid:
                 continue
+            mcp_opt = manifest.mcp_tools
+            if mcp_opt is False:
+                continue
+            allowed_cmds = (
+                {str(x).strip() for x in mcp_opt if str(x).strip()}
+                if isinstance(mcp_opt, (list, tuple, set))
+                else None
+            )
             for cmd_spec in manifest.commands:
+                if allowed_cmds is not None and cmd_spec.name not in allowed_cmds:
+                    continue
                 tool_name = f"lmn_plugin_{sanitize_mcp_tool_name(cmd_spec.name)}"
                 if tool_name in seen_names:
                     tool_name = (

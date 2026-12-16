@@ -32,6 +32,11 @@ LOOPBACK_HOSTS = frozenset({"127.0.0.1", "localhost", "::1"})
 logger = get_logger("lmn_tool.mcp")
 
 
+class _ReusableMCPHTTPServer(ThreadingHTTPServer):
+    allow_reuse_address = True
+    daemon_threads = True
+
+
 def is_mcp_enabled(config_manager: Optional[ConfigManager] = None) -> bool:
     env_override = os.environ.get("LMN_MCP_ENABLED")
     if env_override is not None and env_override.strip() != "":
@@ -86,7 +91,7 @@ class MCPServer:
         config_manager: Optional[ConfigManager] = None,
         auth_manager: Optional[MCPAuthManager] = None,
         rate_limiter: Optional[SlidingWindowRateLimiter] = None,
-        state_file: Path = MCP_PID_FILE,
+        state_file: Optional[Path] = None,
     ) -> None:
         self.config_manager = config_manager or ConfigManager()
         self.registry = registry or MCPToolRegistry(config_manager=self.config_manager)
@@ -95,9 +100,11 @@ class MCPServer:
         self.rate_limiter = rate_limiter or SlidingWindowRateLimiter(
             max_requests_per_minute=cfg.mcp_rate_limit_rpm
         )
-        self.state_file = state_file
+        env_state = os.environ.get("LMN_MCP_STATE_FILE", "").strip()
+        self.state_file = state_file if state_file is not None else (Path(env_state) if env_state else MCP_PID_FILE)
         self._sessions: dict[str, dict[str, Any]] = {}
         self._sessions_lock = threading.Lock()
+        self._daemon_proc: Optional[subprocess.Popen[bytes]] = None
 
     def resolve_security_settings(
         self,
@@ -579,7 +586,7 @@ class MCPServer:
                     return
                 self._send_json(200, resp, extra_headers)
 
-        httpd = ThreadingHTTPServer((bind_host, bind_port), _Handler)
+        httpd = _ReusableMCPHTTPServer((bind_host, bind_port), _Handler)
         if settings["tls"]:
             ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
             ctx.minimum_version = ssl.TLSVersion.TLSv1_2
@@ -664,6 +671,7 @@ class MCPServer:
         tls: bool = False,
         behind_proxy: bool = False,
         auth_required: bool = False,
+        starting: bool = False,
     ) -> None:
         self.state_file.parent.mkdir(parents=True, exist_ok=True)
         scheme = "https" if tls else "http"
@@ -676,6 +684,7 @@ class MCPServer:
             "tls": tls,
             "behind_proxy": behind_proxy,
             "auth_required": auth_required,
+            "starting": starting,
             "endpoint": f"{scheme}://{host}:{port}/mcp",
             "started_at": _dt.datetime.now(_dt.timezone.utc).isoformat(),
             "version": VERSION,
@@ -787,6 +796,7 @@ class MCPServer:
         env = dict(os.environ)
         existing_pp = env.get("PYTHONPATH", "")
         env["PYTHONPATH"] = f"{repo_root}{os.pathsep}{existing_pp}" if existing_pp else str(repo_root)
+        env["LMN_MCP_STATE_FILE"] = str(self.state_file)
 
         proc = subprocess.Popen(
             cmd,
@@ -797,6 +807,7 @@ class MCPServer:
             stderr=daemon_log,
             start_new_session=True,
         )
+        self._daemon_proc = proc
         daemon_log.close()
         self._write_state(
             pid=proc.pid,
@@ -807,13 +818,20 @@ class MCPServer:
             tls=settings["tls"],
             behind_proxy=settings["behind_proxy"],
             auth_required=settings["auth_required"],
+            starting=True,
         )
-        for _ in range(15):
+        log_path = log_dir / "mcp-daemon.log"
+        for _ in range(40):
             if proc.poll() is not None:
                 self._clear_state_if_pid(proc.pid)
-                raise RuntimeError(f"MCP daemon exited unexpectedly (code={proc.returncode}).")
+                tail = ""
+                if log_path.is_file():
+                    lines = log_path.read_text(encoding="utf-8", errors="replace").splitlines()
+                    if lines:
+                        tail = f" ({lines[-1]})"
+                raise RuntimeError(f"MCP daemon exited unexpectedly (code={proc.returncode}){tail}")
             cur = self._read_state()
-            if cur.get("pid") == proc.pid and (settings["port"] != 0 or cur.get("port", 0) != 0):
+            if cur.get("pid") == proc.pid and not cur.get("starting", False):
                 break
             time.sleep(0.1)
         audit_log(
@@ -839,11 +857,21 @@ class MCPServer:
         try:
             os.kill(pid, signal.SIGTERM)
             for _ in range(25):
-                if not _pid_alive(pid):
+                if self._daemon_proc is not None and self._daemon_proc.pid == pid:
+                    if self._daemon_proc.poll() is not None:
+                        break
+                elif not _pid_alive(pid):
                     break
                 time.sleep(0.1)
             if _pid_alive(pid) and hasattr(signal, "SIGKILL"):
                 os.kill(pid, signal.SIGKILL)
+            if self._daemon_proc is not None and self._daemon_proc.pid == pid:
+                try:
+                    self._daemon_proc.wait(timeout=2.0)
+                except subprocess.TimeoutExpired:
+                    self._daemon_proc.kill()
+                    self._daemon_proc.wait(timeout=1.0)
+                self._daemon_proc = None
         except OSError as exc:
             return False, f"Failed to stop MCP server (PID {pid}): {exc}"
         finally:
