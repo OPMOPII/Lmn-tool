@@ -101,15 +101,26 @@ def analyze_project(target: Path) -> dict[str, Any]:
             pkg_data = json.loads((target / "package.json").read_text(encoding="utf-8"))
         except (OSError, json.JSONDecodeError):
             pkg_data = {}
-        deps = {**(pkg_data.get("dependencies") or {}), **(pkg_data.get("devDependencies") or {})}
-        web_scripts = dict(pkg_data.get("scripts") or {})
+        if not isinstance(pkg_data, dict):
+            pkg_data = {}
+        dependencies = pkg_data.get("dependencies")
+        dev_dependencies = pkg_data.get("devDependencies")
+        deps = {
+            **(dependencies if isinstance(dependencies, dict) else {}),
+            **(dev_dependencies if isinstance(dev_dependencies, dict) else {}),
+        }
+        scripts = pkg_data.get("scripts")
+        web_scripts = scripts if isinstance(scripts, dict) else {}
         if "next" in deps:
             proj_type = "Next.js Web Application"
             engine = "Next.js"
-        elif "vite" in deps or "react" in deps:
+        elif "vite" in deps:
             proj_type = "React / Vite Web Application" if "react" in deps else "Vite Web Application"
             engine = "Vite"
             required_tools.append("vite")
+        elif "react" in deps:
+            proj_type = "React Web Application"
+            engine = "npm / Node.js"
         else:
             proj_type = "Node.js / Web Application"
         languages = ["TypeScript", "JavaScript"] if (target / "tsconfig.json").is_file() or "typescript" in deps else ["JavaScript"]
@@ -205,7 +216,9 @@ def analyze_project(target: Path) -> dict[str, Any]:
         )
 
     return {
-        "path": target,
+        # MCP responses must be JSON serializable; Path objects fail when the
+        # tool result is encoded by the server/connector.
+        "path": str(target),
         "type": proj_type,
         "languages": languages,
         "engine": engine,
